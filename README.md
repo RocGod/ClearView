@@ -34,3 +34,7 @@ You can also start the workflow by hand from the Actions tab (it builds the zip 
 ## License
 
 No license is set yet. Add one before others reuse the code.
+
+## Credits
+
+Clear View is based on [voidImageViewer](https://github.com/voidtools/voidImageViewer) by voidtools. It is a rewrite in Rust, built with [Claude](https://claude.com) using Craft Anything with Claude.
