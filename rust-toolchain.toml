@@ -1,0 +1,3 @@
+# The MSVC linker is not installed on this computer; the GNU toolchain of the same Rust release builds the app.
+[toolchain]
+channel = "stable-x86_64-pc-windows-gnu"
