@@ -466,6 +466,7 @@ fn main() -> eframe::Result {
     }
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Clear View")
+        .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap())
         .with_inner_size([1100.0, 720.0])
         .with_min_inner_size([520.0, 360.0]);
     if shot.is_some() {

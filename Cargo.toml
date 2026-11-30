@@ -7,3 +7,6 @@ edition = "2021"
 eframe = "0.31"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "bmp", "ico", "tiff", "webp"] }
 rfd = "0.15"
+
+[target.'cfg(windows)'.build-dependencies]
+winres = "0.1"
