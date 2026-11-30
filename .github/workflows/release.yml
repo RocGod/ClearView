@@ -28,13 +28,21 @@ jobs:
           Copy-Item target/release/clear-view.exe ClearView.exe
           Compress-Archive -Path ClearView.exe -DestinationPath ClearView-windows.zip
 
+      - name: Build the installer (Inno Setup is preinstalled on the runner)
+        run: |
+          $v = "${{ github.ref_name }}".TrimStart('v')
+          if ($v -notmatch '^\d') { $v = "0.0.0" }
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$v" installer.iss
+
       - uses: actions/upload-artifact@v4
         with:
           name: ClearView-windows
-          path: ClearView-windows.zip
+          path: |
+            ClearView-windows.zip
+            ClearView-Setup.exe
 
       - name: Publish a GitHub Release (tags only)
         if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" ClearView-windows.zip --title "${{ github.ref_name }}" --generate-notes
+        run: gh release create "${{ github.ref_name }}" ClearView-windows.zip ClearView-Setup.exe --title "${{ github.ref_name }}" --generate-notes
