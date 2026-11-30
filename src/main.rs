@@ -91,6 +91,35 @@ fn save_png(img: &ColorImage, path: &Path) -> Result<(), String> {
     buf.save(path).map_err(|e| e.to_string())
 }
 
+// Windows won't let an app set itself as default: register Clear View, then open Settings so the user confirms.
+#[cfg(windows)]
+fn set_default_app() {
+    use std::os::windows::process::CommandExt;
+    let Ok(exe) = std::env::current_exe() else { return };
+    let exe = exe.display().to_string();
+    let reg = |key: &str, name: Option<&str>, val: &str| {
+        let mut c = std::process::Command::new("reg");
+        c.args(["add", &format!(r"HKCU\{key}"), "/f"]);
+        match name {
+            Some(n) => c.args(["/v", n]),
+            None => c.arg("/ve"),
+        };
+        let _ = c.args(["/d", val]).creation_flags(0x0800_0000).status(); // CREATE_NO_WINDOW
+    };
+    reg(r"Software\Classes\ClearView.Image\shell\open\command", None, &format!("\"{exe}\" \"%1\""));
+    reg(r"Software\Classes\ClearView.Image\DefaultIcon", None, &format!("{exe},0"));
+    reg(r"Software\ClearView\Capabilities", Some("ApplicationName"), "Clear View");
+    reg(r"Software\ClearView\Capabilities", Some("ApplicationDescription"), "A simple image viewer");
+    for e in EXTS {
+        reg(r"Software\ClearView\Capabilities\FileAssociations", Some(&format!(".{e}")), "ClearView.Image");
+    }
+    reg(r"Software\RegisteredApplications", Some("ClearView"), r"Software\ClearView\Capabilities");
+    let _ = std::process::Command::new("cmd")
+        .args(["/c", "start", "", "ms-settings:defaultapps?registeredAppUser=ClearView"])
+        .creation_flags(0x0800_0000)
+        .spawn();
+}
+
 fn bar_frame() -> egui::Frame {
     egui::Frame::default().fill(PANEL).inner_margin(egui::Margin::symmetric(10, 8))
 }
@@ -362,6 +391,10 @@ impl Viewer {
                 }
                 if ui.button("Full screen").clicked() {
                     self.set_fullscreen(ctx, !self.fullscreen);
+                }
+                #[cfg(windows)]
+                if ui.button("Set as default").on_hover_text("Register Clear View and open Windows default apps").clicked() {
+                    set_default_app();
                 }
             });
         });
