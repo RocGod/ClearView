@@ -74,7 +74,7 @@ GitHub Actions (`.github/workflows/release.yml`) builds the exe and the installe
 
 ## License
 
-No license is set yet. Add one before others reuse the code.
+MIT, see [LICENSE](LICENSE). Includes the voidtools copyright notice for voidImageViewer.
 
 ## Credits
 
