@@ -1,14 +1,51 @@
+<p align="center"><img src="assets/icon.png" width="128" alt="Clear View icon"></p>
+
 # Clear View
 
-A simple, good-looking image viewer for Windows, written in Rust with egui.
+A simple, good-looking image viewer for Windows, written in Rust with [egui](https://github.com/emilk/egui). Open an image, browse its folder, zoom, rotate, sort, shuffle, run a slideshow and go full screen.
 
-Open an image, browse its folder, zoom, fit to the window, rotate, sort, shuffle, run a slideshow (3 seconds per image) and go full screen.
+## Download
 
-## Run it
+Get the latest from the [Releases page](https://github.com/RocGod/ClearView/releases/latest):
 
-Download `ClearView-windows.zip` from the Releases page, unzip it and run `ClearView.exe`.
+- `ClearView-Setup.exe`: installer. Installs for the current user only, no admin rights needed, with a Start Menu entry and uninstaller.
+- `ClearView-windows.zip`: portable. Unzip and run `ClearView.exe`, no install needed.
 
-## Build it yourself
+Windows may show a SmartScreen warning because the exe is unsigned. Choose **More info → Run anyway**.
+
+## Features
+
+- Opens bmp, gif, ico, jpg/jpeg, png, tif/tiff and webp
+- Browse every image in the folder: Prev / Next, Home / End
+- Zoom with the mouse wheel, `+` / `-` or the toolbar; `100%` for actual size; drag to pan
+- Fit modes: Zoom, Fit window, Best fit (shrinks big images only)
+- Rotate left / right
+- Sort by name, size or date modified, or shuffle
+- Slideshow (3 seconds per image) and full screen
+- Drag and drop an image onto the window to open it
+- **Set as default** button: registers Clear View for all supported image types and opens Windows Settings → Default apps, where you pick it (Windows doesn't let an app set itself as default)
+- Dark UI
+
+## Keyboard shortcuts
+
+| Key | Action |
+| --- | --- |
+| `Ctrl+O` | Open an image |
+| `→` / `PageDown` | Next image |
+| `←` / `PageUp` / `Backspace` | Previous image |
+| `Home` / `End` | First / last image |
+| `+` / `-` | Zoom in / out |
+| `0` | Actual size (100%) |
+| `F` | Cycle fit mode |
+| `R` / `Shift+R` | Rotate right / left |
+| `Space` | Start / pause slideshow |
+| `F11` / `Esc` | Toggle / leave full screen |
+
+## Requirements
+
+- Windows 10/11, 64-bit
+
+## Build
 
 Install Rust from https://rustup.rs, then run:
 
@@ -16,20 +53,24 @@ Install Rust from https://rustup.rs, then run:
 cargo build --release
 ```
 
-The exe is written to `target/release/clear-view.exe`.
+The exe is written to `target/release/clear-view.exe`. `rust-toolchain.toml` pins the GNU toolchain used on the author's machine; CI builds with MSVC instead.
 
-## Publish a Windows release
+To build the installer yourself, install [Inno Setup 6](https://jrsoftware.org/isinfo.php), copy the exe to `ClearView.exe` in the repo root and run `ISCC installer.iss`.
 
-1. Create an empty repository on GitHub.
-2. Copy the contents of this folder into the repository's root and push it.
-3. Tag the version and push the tag:
-   ```
-   git tag v0.1.0
-   git push origin v0.1.0
-   ```
-4. GitHub Actions (`.github/workflows/release.yml`) builds the exe and attaches `ClearView-windows.zip` to a new Release named `v0.1.0`.
+## Publish a release
 
-You can also start the workflow by hand from the Actions tab (it builds the zip without publishing a Release).
+Push a version tag:
+
+```
+git tag v0.1.4
+git push origin v0.1.4
+```
+
+GitHub Actions (`.github/workflows/release.yml`) builds the exe and the installer and attaches `ClearView-windows.zip` and `ClearView-Setup.exe` to a new Release. You can also start the workflow by hand from the Actions tab (it builds without publishing).
+
+## Icon
+
+`assets/icon.ico` is embedded as the exe and window icon. `assets/make_icon.py` regenerates the icon files.
 
 ## License
 
