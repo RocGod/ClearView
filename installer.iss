@@ -30,7 +30,7 @@ Name: "{autoprograms}\Clear View"; Filename: "{app}\ClearView.exe"
 Name: "{autodesktop}\Clear View"; Filename: "{app}\ClearView.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\ClearView.exe"; Description: "Launch Clear View"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\ClearView.exe"; Description: "Launch Clear View"; Flags: nowait postinstall
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}"

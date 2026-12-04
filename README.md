@@ -23,8 +23,9 @@ Windows may show a SmartScreen warning because the exe is unsigned. Choose **Mor
 - Sort by name, size or date modified, or shuffle
 - Slideshow (3 seconds per image) and full screen
 - Drag and drop an image onto the window to open it
-- **Set as default** button: registers Clear View for all supported image types and opens Windows Settings → Default apps, where you pick it (Windows doesn't let an app set itself as default)
-- Dark UI
+- **Set as default** (File menu): registers Clear View for all supported image types and opens Windows Settings → Default apps, where you pick it (Windows doesn't let an app set itself as default)
+- Menu bar (File, Image, View, Sort, Slideshow) and a dark UI
+- Checks GitHub for new releases at startup and installs them with one click (File → Check for updates turns it off)
 
 ## Keyboard shortcuts
 

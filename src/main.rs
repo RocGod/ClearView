@@ -4,6 +4,7 @@
 use eframe::egui::{self, Color32, ColorImage, Key, Rect, Sense, TextureHandle, TextureOptions, Vec2, ViewportCommand, WindowLevel};
 use image::DynamicImage;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const EXTS: [&str; 9] = ["bmp", "gif", "ico", "jpeg", "jpg", "png", "tif", "tiff", "webp"];
@@ -17,6 +18,8 @@ const CANVAS: Color32 = Color32::from_rgb(20, 22, 27);
 const PANEL: Color32 = Color32::from_rgb(31, 34, 42);
 const ACCENT: Color32 = Color32::from_rgb(96, 142, 255);
 const MUTED: Color32 = Color32::from_rgb(140, 146, 160);
+const REPO: &str = "RocGod/ClearView";
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 const ERROR: Color32 = Color32::from_rgb(255, 120, 120);
 
 #[derive(Default, PartialEq, Clone, Copy)]
@@ -53,6 +56,10 @@ struct Viewer {
     status: String,
     shot: Option<PathBuf>,
     frames: u32,
+    check_updates: bool,
+    update_rx: Option<mpsc::Receiver<String>>,
+    update: Option<String>, // newer release tag, once found
+    install_rx: Option<mpsc::Receiver<Result<PathBuf, String>>>, // installer download in progress
 }
 
 fn name(p: &Path) -> String {
@@ -89,6 +96,57 @@ fn save_png(img: &ColorImage, path: &Path) -> Result<(), String> {
     let raw: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
     let buf = image::RgbaImage::from_raw(img.size[0] as u32, img.size[1] as u32, raw).ok_or("bad image size")?;
     buf.save(path).map_err(|e| e.to_string())
+}
+
+fn update_setting() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("ClearView").join("check_updates"))
+}
+
+fn newer(tag: &str, current: &str) -> bool {
+    let v = |s: &str| s.trim_start_matches('v').split('.').filter_map(|p| p.parse().ok()).collect::<Vec<u32>>();
+    v(tag) > v(current)
+}
+
+// Asks GitHub for the latest release in the background (curl.exe ships with Windows 10+); sends the tag if it is newer.
+fn spawn_update_check(ctx: egui::Context) -> mpsc::Receiver<String> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut c = std::process::Command::new("curl.exe");
+        c.args(["-sL", "--max-time", "10", &format!("https://api.github.com/repos/{REPO}/releases/latest")]);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        let Ok(out) = c.output() else { return };
+        let body = String::from_utf8_lossy(&out.stdout);
+        let tag = body.split("\"tag_name\"").nth(1).and_then(|s| s.split('"').nth(1));
+        if let Some(tag) = tag.filter(|t| newer(t, VERSION)) {
+            let _ = tx.send(tag.to_string());
+            ctx.request_repaint();
+        }
+    });
+    rx
+}
+
+// Downloads the release's installer to the temp folder in the background.
+fn spawn_download(ctx: egui::Context, tag: String) -> mpsc::Receiver<Result<PathBuf, String>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let dest = std::env::temp_dir().join("ClearView-Setup.exe");
+        let mut c = std::process::Command::new("curl.exe");
+        c.args(["-fsL", "--max-time", "300", "-o"]).arg(&dest);
+        c.arg(format!("https://github.com/{REPO}/releases/download/{tag}/ClearView-Setup.exe"));
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        let ok = c.status().map(|s| s.success()).unwrap_or(false);
+        let _ = tx.send(if ok { Ok(dest) } else { Err("Update download failed".into()) });
+        ctx.request_repaint();
+    });
+    rx
 }
 
 // Windows won't let an app set itself as default: register Clear View, then open Settings so the user confirms.
@@ -149,6 +207,10 @@ impl Viewer {
         self.sort_files();
         self.index = self.files.iter().position(|f| *f == path).unwrap_or(0);
         self.load(ctx);
+    }
+
+    fn start_update_check(&mut self, ctx: &egui::Context) {
+        self.update_rx = Some(spawn_update_check(ctx.clone()));
     }
 
     fn open_dialog(&mut self, ctx: &egui::Context) {
@@ -325,10 +387,83 @@ impl Viewer {
 
     fn top_bar(&mut self, ctx: &egui::Context, want_open: &mut bool) {
         egui::TopBottomPanel::top("top").frame(bar_frame()).show(ctx, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                if ui.add(egui::Button::new("Open").fill(ACCENT)).clicked() {
-                    *want_open = true;
-                }
+            egui::menu::bar(ui, |ui| {
+                ui.menu_button("File", |ui| {
+                    if ui.add(egui::Button::new("Open...").shortcut_text("Ctrl+O")).clicked() {
+                        *want_open = true;
+                    }
+                    ui.separator();
+                    if ui.checkbox(&mut self.check_updates, "Check for updates").changed() {
+                        if let Some(p) = update_setting() {
+                            let _ = std::fs::create_dir_all(p.parent().unwrap());
+                            let _ = std::fs::write(p, if self.check_updates { "1" } else { "0" });
+                        }
+                        if self.check_updates {
+                            self.start_update_check(ctx);
+                        }
+                    }
+                    #[cfg(windows)]
+                    if ui.button("Set as default image viewer").clicked() {
+                        set_default_app();
+                    }
+                    ui.separator();
+                    if ui.button("Exit").clicked() {
+                        ctx.send_viewport_cmd(ViewportCommand::Close);
+                    }
+                });
+                ui.menu_button("Image", |ui| {
+                    if ui.add(egui::Button::new("Previous").shortcut_text("Left")).clicked() {
+                        self.step(ctx, -1);
+                    }
+                    if ui.add(egui::Button::new("Next").shortcut_text("Right")).clicked() {
+                        self.step(ctx, 1);
+                    }
+                    ui.separator();
+                    if ui.add(egui::Button::new("Rotate left").shortcut_text("Shift+R")).clicked() {
+                        self.rotate(ctx, false);
+                    }
+                    if ui.add(egui::Button::new("Rotate right").shortcut_text("R")).clicked() {
+                        self.rotate(ctx, true);
+                    }
+                });
+                ui.menu_button("View", |ui| {
+                    if ui.add(egui::Button::new("Zoom in").shortcut_text("+")).clicked() {
+                        self.zoom_by(1.25);
+                    }
+                    if ui.add(egui::Button::new("Zoom out").shortcut_text("-")).clicked() {
+                        self.zoom_by(0.8);
+                    }
+                    if ui.add(egui::Button::new("Actual size (100%)").shortcut_text("0")).clicked() {
+                        self.set_zoom(1.0);
+                    }
+                    ui.separator();
+                    ui.selectable_value(&mut self.fit, Fit::Manual, "Manual zoom");
+                    ui.selectable_value(&mut self.fit, Fit::Fit, "Fit window");
+                    ui.selectable_value(&mut self.fit, Fit::BestFit, "Best fit");
+                    ui.separator();
+                    if ui.add(egui::Button::new("Full screen").shortcut_text("F11")).clicked() {
+                        self.set_fullscreen(ctx, !self.fullscreen);
+                    }
+                });
+                ui.menu_button("Sort", |ui| {
+                    let mut resort = false;
+                    for (v, l) in [(SortBy::Name, "Name"), (SortBy::Size, "Size"), (SortBy::Modified, "Date modified")] {
+                        resort |= ui.selectable_value(&mut self.sort, v, l).changed();
+                    }
+                    ui.separator();
+                    resort |= ui.checkbox(&mut self.descending, "Descending").changed();
+                    resort |= ui.checkbox(&mut self.shuffle, "Shuffle").changed();
+                    if resort {
+                        self.sort_files();
+                    }
+                });
+                ui.menu_button("Slideshow", |ui| {
+                    let play = if self.slideshow { "Pause" } else { "Start" };
+                    if ui.add(egui::Button::new(play).shortcut_text("Space")).clicked() {
+                        self.slideshow = !self.slideshow;
+                        self.slide_timer = 0.0;
+                    }
+                });
                 ui.separator();
                 if ui.button("Prev").clicked() {
                     self.step(ctx, -1);
@@ -336,74 +471,11 @@ impl Viewer {
                 if ui.button("Next").clicked() {
                     self.step(ctx, 1);
                 }
-                ui.separator();
-                if ui.button("Rotate left").clicked() {
-                    self.rotate(ctx, false);
-                }
-                if ui.button("Rotate right").clicked() {
-                    self.rotate(ctx, true);
-                }
-                ui.separator();
-                if ui.button("-").clicked() {
-                    self.zoom_by(0.8);
-                }
-                if ui.button("+").clicked() {
-                    self.zoom_by(1.25);
-                }
-                if ui.button("100%").clicked() {
-                    self.set_zoom(1.0);
-                }
-                let fit_label = match self.fit {
-                    Fit::Manual => "Zoom",
-                    Fit::Fit => "Fit window",
-                    Fit::BestFit => "Best fit",
-                };
-                egui::ComboBox::from_id_salt("fit").selected_text(fit_label).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.fit, Fit::Manual, "Zoom");
-                    ui.selectable_value(&mut self.fit, Fit::Fit, "Fit window");
-                    ui.selectable_value(&mut self.fit, Fit::BestFit, "Best fit");
-                });
-                ui.separator();
-                let mut resort = false;
-                let sort_label = match self.sort {
-                    SortBy::Name => "Name",
-                    SortBy::Size => "Size",
-                    SortBy::Modified => "Date modified",
-                };
-                egui::ComboBox::from_id_salt("sort").selected_text(sort_label).show_ui(ui, |ui| {
-                    for (v, l) in [(SortBy::Name, "Name"), (SortBy::Size, "Size"), (SortBy::Modified, "Date modified")] {
-                        if ui.selectable_value(&mut self.sort, v, l).changed() {
-                            resort = true;
-                        }
-                    }
-                });
-                if ui.checkbox(&mut self.descending, "Descending").changed() {
-                    resort = true;
-                }
-                if ui.checkbox(&mut self.shuffle, "Shuffle").changed() {
-                    resort = true;
-                }
-                if resort {
-                    self.sort_files();
-                }
-                ui.separator();
-                let play = if self.slideshow { "Pause" } else { "Slideshow" };
-                if ui.button(play).clicked() {
-                    self.slideshow = !self.slideshow;
-                    self.slide_timer = 0.0;
-                }
-                if ui.button("Full screen").clicked() {
-                    self.set_fullscreen(ctx, !self.fullscreen);
-                }
-                #[cfg(windows)]
-                if ui.button("Set as default").on_hover_text("Register Clear View and open Windows default apps").clicked() {
-                    set_default_app();
-                }
             });
         });
     }
 
-    fn status_bar(&self, ctx: &egui::Context) {
+    fn status_bar(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::bottom("bottom").frame(bar_frame()).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 let title = self.files.get(self.index).map(|p| name(p)).unwrap_or_else(|| "No image open".into());
@@ -414,6 +486,14 @@ impl Viewer {
                 if let Some(s) = self.image_size() {
                     ui.colored_label(MUTED, format!("{} x {} px", s.x, s.y));
                     ui.colored_label(MUTED, format!("{:.0}%", self.zoom * 100.0));
+                }
+                if self.install_rx.is_some() {
+                    ui.colored_label(ACCENT, "Downloading update...");
+                } else if let Some(t) = self.update.clone() {
+                    if ui.add(egui::Button::new(format!("Install update {t}")).fill(ACCENT)).clicked() {
+                        self.status.clear();
+                        self.install_rx = Some(spawn_download(ctx.clone(), t));
+                    }
                 }
                 if !self.status.is_empty() {
                     ui.colored_label(ERROR, self.status.as_str());
@@ -458,6 +538,17 @@ impl eframe::App for Viewer {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.screenshot_step(ctx);
         self.handle_keys(ctx);
+        if let Some(r) = self.install_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.install_rx = None;
+            // The silent per-user installer replaces the files and relaunches the app, so quit once it starts.
+            match r.and_then(|p| std::process::Command::new(p).args(["/SILENT", "/CLOSEAPPLICATIONS"]).spawn().map_err(|_| "Could not start the installer".to_string())) {
+                Ok(_) => ctx.send_viewport_cmd(ViewportCommand::Close),
+                Err(e) => self.status = e,
+            }
+        }
+        if let Some(t) = self.update_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.update = Some(t);
+        }
         if let Some(p) = ctx.input(|i| i.raw.dropped_files.iter().find_map(|f| f.path.clone())) {
             self.open(ctx, p);
         }
@@ -515,7 +606,11 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             cc.egui_ctx.set_visuals(theme());
-            let mut app = Viewer { zoom: 1.0, shot, ..Default::default() };
+            let check_updates = update_setting().and_then(|p| std::fs::read_to_string(p).ok()).map_or(true, |t| t.trim() != "0");
+            let mut app = Viewer { zoom: 1.0, check_updates, shot, ..Default::default() };
+            if app.check_updates && app.shot.is_none() {
+                app.start_update_check(&cc.egui_ctx);
+            }
             if let Some(f) = file {
                 app.open(&cc.egui_ctx, f);
             }
