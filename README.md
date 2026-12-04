@@ -62,8 +62,8 @@ To build the installer yourself, install [Inno Setup 6](https://jrsoftware.org/i
 Push a version tag:
 
 ```
-git tag v0.1.4
-git push origin v0.1.4
+git tag v0.1.5
+git push origin v0.1.5
 ```
 
 GitHub Actions (`.github/workflows/release.yml`) builds the exe and the installer and attaches `ClearView-windows.zip` and `ClearView-Setup.exe` to a new Release. You can also start the workflow by hand from the Actions tab (it builds without publishing).

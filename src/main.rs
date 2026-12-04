@@ -21,8 +21,8 @@ const ERROR: Color32 = Color32::from_rgb(255, 120, 120);
 
 #[derive(Default, PartialEq, Clone, Copy)]
 enum Fit {
-    #[default]
     Manual,
+    #[default]
     Fit,
     BestFit,
 }
@@ -177,6 +177,9 @@ impl Viewer {
         self.img = None;
         self.tex = None;
         self.pan = Vec2::ZERO;
+        if self.fit == Fit::Manual {
+            self.fit = Fit::Fit; // every new image opens fully visible
+        }
         self.status.clear();
         let Some(path) = self.files.get(self.index).cloned() else { return };
         match image::open(&path) {
