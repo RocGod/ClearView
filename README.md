@@ -1,8 +1,12 @@
 <p align="center"><img src="assets/icon.png" width="128" alt="Clear View icon"></p>
 
-# Clear View
+# Clear View: a free, fast image viewer for Windows
 
-A simple, good-looking image viewer for Windows, written in Rust with [egui](https://github.com/emilk/egui). Open an image, browse its folder, zoom, rotate, sort, shuffle, run a slideshow and go full screen.
+A simple, good-looking, lightweight image viewer for Windows 10 and 11, written in Rust with [egui](https://github.com/emilk/egui). Free, open source, portable or installed. Open an image, browse its folder, zoom, rotate, sort, shuffle, run a slideshow and go full screen. A lightweight alternative to Windows Photos, IrfanView and [voidImageViewer](https://github.com/voidtools/voidImageViewer).
+
+**[Website](https://rocgod.github.io/ClearView/)** · **[Download the installer](https://github.com/RocGod/ClearView/releases/latest/download/ClearView-Setup.exe)** · **[Portable zip](https://github.com/RocGod/ClearView/releases/latest/download/ClearView-windows.zip)**
+
+<p align="center"><img src="docs/screenshot.png" width="720" alt="Clear View image viewer for Windows showing a photo"></p>
 
 ## Download
 
