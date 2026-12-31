@@ -19,14 +19,17 @@ Windows may show a SmartScreen warning because the exe is unsigned. Choose **Mor
 
 ## Features
 
-- Opens bmp, gif, ico, jpg/jpeg, png, tif/tiff and webp
+- Opens bmp, gif, ico, jpg/jpeg, png, tif/tiff and webp; animated GIF and WebP play, and photo rotation (EXIF) is respected
 - Browse every image in the folder: Prev / Next, Home / End
 - Zoom with the mouse wheel, `+` / `-` or the toolbar; `100%` for actual size; drag to pan
 - Fit modes: Zoom, Fit window, Best fit (shrinks big images only)
 - Rotate left / right
-- Sort by name, size or date modified, or shuffle
+- Sort by name, size, date modified or created, or shuffle
 - Slideshow (3 seconds per image) and full screen
-- Drag and drop an image onto the window to open it
+- Drag and drop images or a folder onto the window; the next and previous images are preloaded, so browsing is instant
+- File actions: copy image / path / name, rename (`F2`), delete to the Recycle Bin (`Del`), show in folder, properties, print, set as wallpaper, all also in the right-click menu
+- Natural sort order (`img2` before `img10`) and a Date created sort; your fit and sort choices are remembered
+- Chinese, Japanese and Korean file names display correctly
 - **Set as default** (File menu): registers Clear View for all supported image types and opens Windows Settings → Default apps, where you pick it (Windows doesn't let an app set itself as default)
 - Menu bar (File, Image, View, Sort, Slideshow) and a dark UI
 - Checks GitHub for new releases at startup and installs them with one click (File → Check for updates turns it off)
@@ -43,6 +46,8 @@ Windows may show a SmartScreen warning because the exe is unsigned. Choose **Mor
 | `0` | Actual size (100%) |
 | `F` | Cycle fit mode |
 | `R` / `Shift+R` | Rotate right / left |
+| `Ctrl+C` | Copy image |
+| `F2` / `Del` | Rename / delete to Recycle Bin |
 | `Space` | Start / pause slideshow |
 | `F11` / `Esc` | Toggle / leave full screen |
 
@@ -67,8 +72,8 @@ To build the installer yourself, install [Inno Setup 6](https://jrsoftware.org/i
 Push a version tag:
 
 ```
-git tag v0.1.5
-git push origin v0.1.5
+git tag v0.2.0
+git push origin v0.2.0
 ```
 
 GitHub Actions (`.github/workflows/release.yml`) builds the exe and the installer and attaches `ClearView-windows.zip` and `ClearView-Setup.exe` to a new Release. You can also start the workflow by hand from the Actions tab (it builds without publishing).

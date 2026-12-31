@@ -1,10 +1,9 @@
 ## What's new
 
-- **Menu bar:** the crowded toolbar is now File / Image / View / Sort / Slideshow menus, with shortcuts shown. Prev and Next stay as buttons.
-- **Auto update:** Clear View checks GitHub for a newer release at startup (File → Check for updates turns it off). When one is found, an **Install update** button downloads the installer and installs it for you.
-- Images now open fully visible, scaled to fit the window. Switching images also resets to fit.
-- **Set as default** (File menu): registers Clear View for all supported image types and opens Windows Settings → Default apps.
-- Per-user installer (`ClearView-Setup.exe`, no admin rights needed) alongside the portable zip.
-- MIT license added, with credit to voidImageViewer.
-
-Note: earlier versions have no update button, so install this one by hand once.
+- **Faster browsing:** images load in the background and the next and previous ones are preloaded.
+- **Animated GIF and WebP** now play, and photos with EXIF rotation open the right way up.
+- **File actions** in the File menu and a right-click menu: copy image / path / name, rename (`F2`), delete to the Recycle Bin (`Del`, with confirmation), show in folder, properties, print and set as wallpaper.
+- Natural sort order (`img2` before `img10`) and a new Date created sort. Fit, sort and update-check choices are now remembered between runs.
+- Drop several files or a folder to open them together; the open dialog accepts multiple files.
+- Chinese, Japanese and Korean file names now display correctly.
+- Code reorganised into modules (no behaviour change).
