@@ -1,0 +1,117 @@
+// Saved settings: %APPDATA%\ClearView\settings.ini, one `key=value` per line.
+use std::path::PathBuf;
+
+#[derive(Default, PartialEq, Clone, Copy)]
+pub enum Fit {
+    Manual,
+    #[default]
+    Fit,
+    BestFit,
+}
+
+impl Fit {
+    fn from(n: u8) -> Self {
+        match n {
+            0 => Fit::Manual,
+            2 => Fit::BestFit,
+            _ => Fit::Fit,
+        }
+    }
+}
+
+#[derive(Default, PartialEq, Clone, Copy)]
+pub enum SortBy {
+    #[default]
+    Name,
+    Size,
+    Modified,
+    Created,
+}
+
+impl SortBy {
+    fn from(n: u8) -> Self {
+        match n {
+            1 => SortBy::Size,
+            2 => SortBy::Modified,
+            3 => SortBy::Created,
+            _ => SortBy::Name,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Settings {
+    pub check_updates: bool,
+    pub fit: Fit,
+    pub sort: SortBy,
+    pub descending: bool,
+    pub shuffle: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings { check_updates: true, fit: Fit::Fit, sort: SortBy::Name, descending: false, shuffle: false }
+    }
+}
+
+fn dir() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("ClearView"))
+}
+
+impl Settings {
+    pub fn parse(text: &str) -> Self {
+        let mut s = Settings::default();
+        for line in text.lines() {
+            let Some((k, v)) = line.split_once('=') else { continue };
+            let (k, v) = (k.trim(), v.trim());
+            let n = v.parse::<u8>().unwrap_or(0);
+            match k {
+                "check_updates" => s.check_updates = v != "0",
+                "fit" => s.fit = Fit::from(n),
+                "sort" => s.sort = SortBy::from(n),
+                "descending" => s.descending = v == "1",
+                "shuffle" => s.shuffle = v == "1",
+                _ => {}
+            }
+        }
+        s
+    }
+
+    pub fn text(&self) -> String {
+        // Manual zoom is per image, so it is saved as "fit window".
+        let fit = if self.fit == Fit::Manual { Fit::Fit } else { self.fit };
+        format!(
+            "check_updates={}\nfit={}\nsort={}\ndescending={}\nshuffle={}\n",
+            self.check_updates as u8, fit as u8, self.sort as u8, self.descending as u8, self.shuffle as u8
+        )
+    }
+
+    pub fn load() -> Self {
+        let Some(dir) = dir() else { return Settings::default() };
+        if let Ok(t) = std::fs::read_to_string(dir.join("settings.ini")) {
+            return Settings::parse(&t);
+        }
+        // Older versions kept only the update flag in a file of its own.
+        let off = std::fs::read_to_string(dir.join("check_updates")).map_or(false, |t| t.trim() == "0");
+        Settings { check_updates: !off, ..Settings::default() }
+    }
+
+    pub fn save(text: &str) {
+        if let Some(dir) = dir() {
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(dir.join("settings.ini"), text);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roundtrip() {
+        let s = Settings { check_updates: false, fit: Fit::BestFit, sort: SortBy::Created, descending: true, shuffle: true };
+        assert!(Settings::parse(&s.text()) == s);
+        assert!(Settings::parse("garbage\nfit=9") == Settings::default());
+    }
+}

@@ -1,13 +1,22 @@
 // Clear View: a calm, dark image viewer. Behaviour follows app/MECHANICS.md.
 // Release builds open without a console window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-use eframe::egui::{self, Color32, ColorImage, Key, Rect, Sense, TextureHandle, TextureOptions, Vec2, ViewportCommand, WindowLevel};
-use image::DynamicImage;
-use std::path::{Path, PathBuf};
-use std::sync::mpsc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+mod files;
+mod loader;
+#[cfg(windows)]
+mod platform;
+mod settings;
+mod update;
 
-const EXTS: [&str; 9] = ["bmp", "gif", "ico", "jpeg", "jpg", "png", "tif", "tiff", "webp"];
+use eframe::egui::{self, Color32, ColorImage, Key, Rect, Sense, TextureHandle, TextureOptions, Vec2, ViewportCommand, WindowLevel};
+use files::{is_image, name, natural_cmp, scan, shuffle, EXTS};
+use loader::Decoded;
+use settings::{Fit, Settings, SortBy};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::{mpsc, Arc};
+use std::time::Duration;
+
 // Mechanics sheet: short/medium/long jump defaults (pixels, unit estimated).
 const SHORT_JUMP: f32 = 500.0;
 const MEDIUM_JUMP: f32 = 1000.0;
@@ -18,78 +27,35 @@ const CANVAS: Color32 = Color32::from_rgb(20, 22, 27);
 const PANEL: Color32 = Color32::from_rgb(31, 34, 42);
 const ACCENT: Color32 = Color32::from_rgb(96, 142, 255);
 const MUTED: Color32 = Color32::from_rgb(140, 146, 160);
-const REPO: &str = "RocGod/ClearView";
-const VERSION: &str = env!("CARGO_PKG_VERSION");
 const ERROR: Color32 = Color32::from_rgb(255, 120, 120);
 
-#[derive(Default, PartialEq, Clone, Copy)]
-enum Fit {
-    Manual,
-    #[default]
-    Fit,
-    BestFit,
-}
-
-#[derive(Default, PartialEq, Clone, Copy)]
-enum SortBy {
-    #[default]
-    Name,
-    Size,
-    Modified,
-}
-
-#[derive(Default)]
 struct Viewer {
     files: Vec<PathBuf>,
     index: usize,
-    img: Option<DynamicImage>,
-    tex: Option<TextureHandle>,
+    // What is on screen: decoded frames, which one is showing, quarter turns applied on top.
+    cur: Option<Arc<Decoded>>,
+    frame: usize,
+    frame_time: f32, // ms spent on the current frame
+    turns: u8,
+    textures: Vec<Option<TextureHandle>>, // one per frame, built when first shown
+    // Decoding happens on background threads. `cache` holds the current and neighbouring images.
+    cache: Vec<(PathBuf, Arc<Decoded>)>,
+    pending: HashSet<PathBuf>,
+    tx: mpsc::Sender<loader::Done>,
+    rx: mpsc::Receiver<loader::Done>,
     zoom: f32,
-    fit: Fit,
     pan: Vec2,
-    sort: SortBy,
-    descending: bool,
-    shuffle: bool,
     slideshow: bool,
     slide_timer: f32,
     fullscreen: bool,
     status: String,
     shot: Option<PathBuf>,
     frames: u32,
-    check_updates: bool,
+    cfg: Settings,
+    saved: String, // settings text last written to disk
     update_rx: Option<mpsc::Receiver<String>>,
     update: Option<String>, // newer release tag, once found
     install_rx: Option<mpsc::Receiver<Result<PathBuf, String>>>, // installer download in progress
-}
-
-fn name(p: &Path) -> String {
-    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
-}
-
-fn scan(dir: &Path) -> Vec<PathBuf> {
-    std::fs::read_dir(dir)
-        .map(|rd| {
-            rd.filter_map(|e| e.ok().map(|e| e.path()))
-                .filter(|p| {
-                    p.extension()
-                        .and_then(|e| e.to_str())
-                        .map(|e| EXTS.contains(&e.to_lowercase().as_str()))
-                        .unwrap_or(false)
-                })
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn shuffle(v: &mut [PathBuf]) {
-    // ponytail: tiny xorshift seeded by the clock, not a real RNG
-    let mut s = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1) | 1;
-    for i in (1..v.len()).rev() {
-        s ^= s << 13;
-        s ^= s >> 7;
-        s ^= s << 17;
-        v.swap(i, (s % (i as u64 + 1)) as usize);
-    }
 }
 
 fn save_png(img: &ColorImage, path: &Path) -> Result<(), String> {
@@ -98,84 +64,19 @@ fn save_png(img: &ColorImage, path: &Path) -> Result<(), String> {
     buf.save(path).map_err(|e| e.to_string())
 }
 
-fn update_setting() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("ClearView").join("check_updates"))
-}
-
-fn newer(tag: &str, current: &str) -> bool {
-    let v = |s: &str| s.trim_start_matches('v').split('.').filter_map(|p| p.parse().ok()).collect::<Vec<u32>>();
-    v(tag) > v(current)
-}
-
-// Asks GitHub for the latest release in the background (curl.exe ships with Windows 10+); sends the tag if it is newer.
-fn spawn_update_check(ctx: egui::Context) -> mpsc::Receiver<String> {
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut c = std::process::Command::new("curl.exe");
-        c.args(["-sL", "--max-time", "10", &format!("https://api.github.com/repos/{REPO}/releases/latest")]);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        }
-        let Ok(out) = c.output() else { return };
-        let body = String::from_utf8_lossy(&out.stdout);
-        let tag = body.split("\"tag_name\"").nth(1).and_then(|s| s.split('"').nth(1));
-        if let Some(tag) = tag.filter(|t| newer(t, VERSION)) {
-            let _ = tx.send(tag.to_string());
-            ctx.request_repaint();
-        }
-    });
-    rx
-}
-
-// Downloads the release's installer to the temp folder in the background.
-fn spawn_download(ctx: egui::Context, tag: String) -> mpsc::Receiver<Result<PathBuf, String>> {
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let dest = std::env::temp_dir().join("ClearView-Setup.exe");
-        let mut c = std::process::Command::new("curl.exe");
-        c.args(["-fsL", "--max-time", "300", "-o"]).arg(&dest);
-        c.arg(format!("https://github.com/{REPO}/releases/download/{tag}/ClearView-Setup.exe"));
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        }
-        let ok = c.status().map(|s| s.success()).unwrap_or(false);
-        let _ = tx.send(if ok { Ok(dest) } else { Err("Update download failed".into()) });
-        ctx.request_repaint();
-    });
-    rx
-}
-
-// Windows won't let an app set itself as default: register Clear View, then open Settings so the user confirms.
-#[cfg(windows)]
-fn set_default_app() {
-    use std::os::windows::process::CommandExt;
-    let Ok(exe) = std::env::current_exe() else { return };
-    let exe = exe.display().to_string();
-    let reg = |key: &str, name: Option<&str>, val: &str| {
-        let mut c = std::process::Command::new("reg");
-        c.args(["add", &format!(r"HKCU\{key}"), "/f"]);
-        match name {
-            Some(n) => c.args(["/v", n]),
-            None => c.arg("/ve"),
-        };
-        let _ = c.args(["/d", val]).creation_flags(0x0800_0000).status(); // CREATE_NO_WINDOW
-    };
-    reg(r"Software\Classes\ClearView.Image\shell\open\command", None, &format!("\"{exe}\" \"%1\""));
-    reg(r"Software\Classes\ClearView.Image\DefaultIcon", None, &format!("{exe},0"));
-    reg(r"Software\ClearView\Capabilities", Some("ApplicationName"), "Clear View");
-    reg(r"Software\ClearView\Capabilities", Some("ApplicationDescription"), "A simple image viewer");
-    for e in EXTS {
-        reg(r"Software\ClearView\Capabilities\FileAssociations", Some(&format!(".{e}")), "ClearView.Image");
+// egui's built-in font has no CJK glyphs: borrow one from Windows so file names in Chinese/Japanese/Korean show.
+fn install_fonts(ctx: &egui::Context) {
+    let win = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
+    let found = ["msyh.ttc", "msyh.ttf", "simsun.ttc", "YuGothR.ttc", "malgun.ttf"]
+        .iter()
+        .find_map(|f| std::fs::read(Path::new(&win).join("Fonts").join(f)).ok());
+    let Some(bytes) = found else { return };
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert("cjk".into(), Arc::new(egui::FontData::from_owned(bytes)));
+    for fam in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+        fonts.families.entry(fam).or_default().push("cjk".into()); // last: only fills glyphs the main font lacks
     }
-    reg(r"Software\RegisteredApplications", Some("ClearView"), r"Software\ClearView\Capabilities");
-    let _ = std::process::Command::new("cmd")
-        .args(["/c", "start", "", "ms-settings:defaultapps?registeredAppUser=ClearView"])
-        .creation_flags(0x0800_0000)
-        .spawn();
+    ctx.set_fonts(fonts);
 }
 
 fn bar_frame() -> egui::Frame {
@@ -197,6 +98,63 @@ fn welcome(ui: &mut egui::Ui) -> bool {
 }
 
 impl Viewer {
+    fn new(cfg: Settings, shot: Option<PathBuf>) -> Self {
+        let (tx, rx) = mpsc::channel();
+        Viewer {
+            files: vec![],
+            index: 0,
+            cur: None,
+            frame: 0,
+            frame_time: 0.0,
+            turns: 0,
+            textures: vec![],
+            cache: vec![],
+            pending: HashSet::new(),
+            tx,
+            rx,
+            zoom: 1.0,
+            pan: Vec2::ZERO,
+            slideshow: false,
+            slide_timer: 0.0,
+            fullscreen: false,
+            status: String::new(),
+            shot,
+            frames: 0,
+            saved: cfg.text(),
+            cfg,
+            update_rx: None,
+            update: None,
+            install_rx: None,
+        }
+    }
+
+    /// Opens one file (its whole folder becomes the playlist), several files, or a folder.
+    fn open_paths(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>) {
+        if let [p] = paths.as_slice() {
+            if p.is_file() {
+                return self.open(ctx, p.clone());
+            }
+        }
+        let mut list: Vec<PathBuf> = vec![];
+        for p in paths {
+            if p.is_dir() {
+                list.extend(scan(&p));
+            } else if is_image(&p) {
+                list.push(p);
+            }
+        }
+        list.dedup();
+        if list.is_empty() {
+            self.status = "No images found".into();
+            return;
+        }
+        self.files = list;
+        self.index = 0;
+        self.sort_files();
+        self.index = 0;
+        self.goto(ctx);
+    }
+
     fn open(&mut self, ctx: &egui::Context, path: PathBuf) {
         let path = path.canonicalize().unwrap_or(path);
         let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
@@ -206,59 +164,101 @@ impl Viewer {
         }
         self.sort_files();
         self.index = self.files.iter().position(|f| *f == path).unwrap_or(0);
-        self.load(ctx);
+        self.goto(ctx);
     }
 
     fn start_update_check(&mut self, ctx: &egui::Context) {
-        self.update_rx = Some(spawn_update_check(ctx.clone()));
+        self.update_rx = Some(update::spawn_check(ctx.clone()));
     }
 
     fn open_dialog(&mut self, ctx: &egui::Context) {
-        if let Some(p) = rfd::FileDialog::new().add_filter("Images", &EXTS[..]).pick_file() {
-            self.open(ctx, p);
+        if let Some(ps) = rfd::FileDialog::new().add_filter("Images", &EXTS[..]).pick_files() {
+            self.open_paths(ctx, ps);
         }
     }
 
     fn sort_files(&mut self) {
         let cur = self.files.get(self.index).cloned();
-        match self.sort {
-            SortBy::Name => self.files.sort_by_key(|p| name(p).to_lowercase()),
-            SortBy::Size => self.files.sort_by_key(|p| p.metadata().map(|m| m.len()).unwrap_or(0)),
-            SortBy::Modified => self.files.sort_by_key(|p| p.metadata().and_then(|m| m.modified()).ok()),
+        let meta = |p: &PathBuf| p.metadata().ok();
+        match self.cfg.sort {
+            SortBy::Name => {
+                let mut keyed: Vec<_> = self.files.drain(..).map(|p| (name(&p).to_lowercase(), p)).collect();
+                keyed.sort_by(|a, b| natural_cmp(&a.0, &b.0));
+                self.files = keyed.into_iter().map(|(_, p)| p).collect();
+            }
+            SortBy::Size => self.files.sort_by_cached_key(|p| meta(p).map(|m| m.len())),
+            SortBy::Modified => self.files.sort_by_cached_key(|p| meta(p).and_then(|m| m.modified().ok())),
+            SortBy::Created => self.files.sort_by_cached_key(|p| meta(p).and_then(|m| m.created().ok())),
         }
-        if self.descending {
+        if self.cfg.descending {
             self.files.reverse();
         }
-        if self.shuffle {
+        if self.cfg.shuffle {
             shuffle(&mut self.files);
         }
         self.index = cur.and_then(|c| self.files.iter().position(|f| *f == c)).unwrap_or(0);
     }
 
-    fn load(&mut self, ctx: &egui::Context) {
-        self.img = None;
-        self.tex = None;
-        self.pan = Vec2::ZERO;
-        if self.fit == Fit::Manual {
-            self.fit = Fit::Fit; // every new image opens fully visible
-        }
+    /// Shows the image at `self.index`: straight from the cache if it is there, else decode it in the background.
+    fn goto(&mut self, ctx: &egui::Context) {
         self.status.clear();
         let Some(path) = self.files.get(self.index).cloned() else { return };
-        match image::open(&path) {
-            Ok(img) => {
-                self.img = Some(img);
-                self.make_texture(ctx);
+        if let Some(d) = self.cache.iter().find(|(p, _)| *p == path).map(|(_, d)| d.clone()) {
+            self.show(d);
+        } else {
+            self.request(ctx, &path); // the previous image stays up until this one is ready
+        }
+        let n = self.files.len();
+        if n > 1 {
+            for step in [1, n - 1] {
+                let next = self.files[(self.index + step) % n].clone();
+                if !self.cache.iter().any(|(p, _)| *p == next) {
+                    self.request(ctx, &next); // preload both neighbours
+                }
             }
-            Err(e) => self.status = format!("Could not open {}: {e}", name(&path)),
         }
     }
 
-    fn make_texture(&mut self, ctx: &egui::Context) {
-        if let Some(img) = &self.img {
-            let rgba = img.to_rgba8();
-            let size = [rgba.width() as usize, rgba.height() as usize];
-            let color = ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
-            self.tex = Some(ctx.load_texture("image", color, TextureOptions::LINEAR));
+    fn request(&mut self, ctx: &egui::Context, path: &Path) {
+        if self.pending.insert(path.to_path_buf()) {
+            loader::spawn(ctx, &self.tx, path.to_path_buf());
+        }
+    }
+
+    fn show(&mut self, d: Arc<Decoded>) {
+        self.textures = vec![None; d.frames.len()];
+        self.cur = Some(d);
+        self.frame = 0;
+        self.frame_time = 0.0;
+        self.turns = 0;
+        self.pan = Vec2::ZERO;
+        if self.cfg.fit == Fit::Manual {
+            self.cfg.fit = Fit::Fit; // every new image opens fully visible
+        }
+    }
+
+    /// Takes finished decodes from the background threads.
+    fn poll_loader(&mut self) {
+        while let Ok((path, res)) = self.rx.try_recv() {
+            self.pending.remove(&path);
+            let is_cur = self.files.get(self.index) == Some(&path);
+            match res {
+                Ok(d) => {
+                    self.cache.retain(|(p, _)| *p != path);
+                    self.cache.push((path, d.clone()));
+                    if is_cur {
+                        self.show(d);
+                    }
+                }
+                Err(e) if is_cur => self.status = format!("Could not open {}: {e}", name(&path)),
+                Err(_) => {}
+            }
+        }
+        // Keep only the current image and its two neighbours.
+        let n = self.files.len();
+        if n > 0 {
+            let keep: Vec<&PathBuf> = [0, 1, n - 1].iter().map(|d| &self.files[(self.index + d) % n]).collect();
+            self.cache.retain(|(p, _)| keep.contains(&p));
         }
     }
 
@@ -268,23 +268,60 @@ impl Viewer {
             return;
         }
         self.index = (self.index as i32 + delta).rem_euclid(n) as usize;
-        self.load(ctx);
+        self.goto(ctx);
     }
 
-    fn rotate(&mut self, ctx: &egui::Context, clockwise: bool) {
-        if let Some(img) = self.img.take() {
-            self.img = Some(if clockwise { img.rotate90() } else { img.rotate270() });
+    /// Moves to the next animation frame when its delay has passed.
+    fn animate(&mut self, ctx: &egui::Context) {
+        let Some(d) = self.cur.clone() else { return };
+        if d.frames.len() < 2 {
+            return;
+        }
+        self.frame_time += ctx.input(|i| i.unstable_dt).min(0.25) * 1000.0;
+        loop {
+            let delay = d.frames[self.frame].1 as f32;
+            if self.frame_time < delay {
+                ctx.request_repaint_after(Duration::from_millis((delay - self.frame_time).ceil().max(1.0) as u64));
+                break;
+            }
+            self.frame_time -= delay;
+            self.frame = (self.frame + 1) % d.frames.len();
+        }
+    }
+
+    fn frame_texture(&mut self, ctx: &egui::Context) -> Option<TextureHandle> {
+        let d = self.cur.as_ref()?;
+        let slot = self.textures.get_mut(self.frame)?;
+        if slot.is_none() {
+            let src = &d.frames[self.frame].0;
+            let rotated = match self.turns {
+                1 => Some(image::imageops::rotate90(src)),
+                2 => Some(image::imageops::rotate180(src)),
+                3 => Some(image::imageops::rotate270(src)),
+                _ => None,
+            };
+            let img = rotated.as_ref().unwrap_or(src);
+            let color = ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
+            *slot = Some(ctx.load_texture("frame", color, TextureOptions::LINEAR));
+        }
+        slot.clone()
+    }
+
+    fn rotate(&mut self, clockwise: bool) {
+        if self.cur.is_some() {
+            self.turns = (self.turns + if clockwise { 1 } else { 3 }) % 4;
+            self.textures.iter_mut().for_each(|t| *t = None);
             self.pan = Vec2::ZERO;
-            self.make_texture(ctx);
         }
     }
 
     fn image_size(&self) -> Option<Vec2> {
-        self.img.as_ref().map(|i| Vec2::new(i.width() as f32, i.height() as f32))
+        let (w, h) = self.cur.as_ref()?.frames[0].0.dimensions();
+        Some(if self.turns % 2 == 1 { Vec2::new(h as f32, w as f32) } else { Vec2::new(w as f32, h as f32) })
     }
 
     fn set_zoom(&mut self, z: f32) {
-        self.fit = Fit::Manual;
+        self.cfg.fit = Fit::Manual;
         self.zoom = z.clamp(0.05, 32.0);
     }
 
@@ -295,7 +332,7 @@ impl Viewer {
     fn apply_fit(&mut self, avail: Vec2) {
         let Some(sz) = self.image_size() else { return };
         let fit = (avail.x / sz.x).min(avail.y / sz.y).clamp(0.05, 32.0);
-        match self.fit {
+        match self.cfg.fit {
             Fit::Manual => {}
             Fit::Fit => self.zoom = fit,
             Fit::BestFit => self.zoom = fit.min(1.0),
@@ -318,11 +355,11 @@ impl Viewer {
         }
         if k(Key::Home) && !self.files.is_empty() {
             self.index = 0;
-            self.load(ctx);
+            self.goto(ctx);
         }
         if k(Key::End) && !self.files.is_empty() {
             self.index = self.files.len() - 1;
-            self.load(ctx);
+            self.goto(ctx);
         }
         let jump = if m.ctrl { LONG_JUMP } else if m.shift { MEDIUM_JUMP } else { SHORT_JUMP };
         if k(Key::ArrowUp) {
@@ -341,14 +378,14 @@ impl Viewer {
             self.set_zoom(1.0);
         }
         if k(Key::F) && !m.ctrl {
-            self.fit = match self.fit {
+            self.cfg.fit = match self.cfg.fit {
                 Fit::Manual => Fit::Fit,
                 Fit::Fit => Fit::BestFit,
                 Fit::BestFit => Fit::Manual,
             };
         }
         if k(Key::R) {
-            self.rotate(ctx, !m.shift);
+            self.rotate(!m.shift);
         }
         if k(Key::Space) {
             self.slideshow = !self.slideshow;
@@ -393,18 +430,14 @@ impl Viewer {
                         *want_open = true;
                     }
                     ui.separator();
-                    if ui.checkbox(&mut self.check_updates, "Check for updates").changed() {
-                        if let Some(p) = update_setting() {
-                            let _ = std::fs::create_dir_all(p.parent().unwrap());
-                            let _ = std::fs::write(p, if self.check_updates { "1" } else { "0" });
-                        }
-                        if self.check_updates {
+                    if ui.checkbox(&mut self.cfg.check_updates, "Check for updates").changed() {
+                        if self.cfg.check_updates {
                             self.start_update_check(ctx);
                         }
                     }
                     #[cfg(windows)]
                     if ui.button("Set as default image viewer").clicked() {
-                        set_default_app();
+                        platform::set_default_app();
                     }
                     ui.separator();
                     if ui.button("Exit").clicked() {
@@ -420,10 +453,10 @@ impl Viewer {
                     }
                     ui.separator();
                     if ui.add(egui::Button::new("Rotate left").shortcut_text("Shift+R")).clicked() {
-                        self.rotate(ctx, false);
+                        self.rotate(false);
                     }
                     if ui.add(egui::Button::new("Rotate right").shortcut_text("R")).clicked() {
-                        self.rotate(ctx, true);
+                        self.rotate(true);
                     }
                 });
                 ui.menu_button("View", |ui| {
@@ -437,9 +470,9 @@ impl Viewer {
                         self.set_zoom(1.0);
                     }
                     ui.separator();
-                    ui.selectable_value(&mut self.fit, Fit::Manual, "Manual zoom");
-                    ui.selectable_value(&mut self.fit, Fit::Fit, "Fit window");
-                    ui.selectable_value(&mut self.fit, Fit::BestFit, "Best fit");
+                    ui.selectable_value(&mut self.cfg.fit, Fit::Manual, "Manual zoom");
+                    ui.selectable_value(&mut self.cfg.fit, Fit::Fit, "Fit window");
+                    ui.selectable_value(&mut self.cfg.fit, Fit::BestFit, "Best fit");
                     ui.separator();
                     if ui.add(egui::Button::new("Full screen").shortcut_text("F11")).clicked() {
                         self.set_fullscreen(ctx, !self.fullscreen);
@@ -447,12 +480,12 @@ impl Viewer {
                 });
                 ui.menu_button("Sort", |ui| {
                     let mut resort = false;
-                    for (v, l) in [(SortBy::Name, "Name"), (SortBy::Size, "Size"), (SortBy::Modified, "Date modified")] {
-                        resort |= ui.selectable_value(&mut self.sort, v, l).changed();
+                    for (v, l) in [(SortBy::Name, "Name"), (SortBy::Size, "Size"), (SortBy::Modified, "Date modified"), (SortBy::Created, "Date created")] {
+                        resort |= ui.selectable_value(&mut self.cfg.sort, v, l).changed();
                     }
                     ui.separator();
-                    resort |= ui.checkbox(&mut self.descending, "Descending").changed();
-                    resort |= ui.checkbox(&mut self.shuffle, "Shuffle").changed();
+                    resort |= ui.checkbox(&mut self.cfg.descending, "Descending").changed();
+                    resort |= ui.checkbox(&mut self.cfg.shuffle, "Shuffle").changed();
                     if resort {
                         self.sort_files();
                     }
@@ -492,7 +525,7 @@ impl Viewer {
                 } else if let Some(t) = self.update.clone() {
                     if ui.add(egui::Button::new(format!("Install update {t}")).fill(ACCENT)).clicked() {
                         self.status.clear();
-                        self.install_rx = Some(spawn_download(ctx.clone(), t));
+                        self.install_rx = Some(update::spawn_download(ctx.clone(), t));
                     }
                 }
                 if !self.status.is_empty() {
@@ -508,7 +541,7 @@ impl Viewer {
             let rect = ui.max_rect();
             // interact() does not move the layout cursor, so the welcome text below stays visible.
             let resp = ui.interact(rect, ui.id().with("canvas"), Sense::click_and_drag());
-            let (Some(tex), Some(sz)) = (self.tex.clone(), self.image_size()) else {
+            let (Some(tex), Some(sz)) = (self.frame_texture(ui.ctx()), self.image_size()) else {
                 *want_open |= welcome(ui);
                 return;
             };
@@ -549,9 +582,12 @@ impl eframe::App for Viewer {
         if let Some(t) = self.update_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.update = Some(t);
         }
-        if let Some(p) = ctx.input(|i| i.raw.dropped_files.iter().find_map(|f| f.path.clone())) {
-            self.open(ctx, p);
+        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
+        if !dropped.is_empty() {
+            self.open_paths(ctx, dropped);
         }
+        self.poll_loader();
+        self.animate(ctx);
         if self.slideshow && !self.files.is_empty() {
             self.slide_timer += ctx.input(|i| i.unstable_dt);
             if self.slide_timer >= SLIDE_SECS {
@@ -568,6 +604,11 @@ impl eframe::App for Viewer {
         self.canvas(ctx, &mut want_open);
         if want_open {
             self.open_dialog(ctx);
+        }
+        let text = self.cfg.text();
+        if text != self.saved {
+            Settings::save(&text);
+            self.saved = text;
         }
     }
 }
@@ -606,9 +647,9 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             cc.egui_ctx.set_visuals(theme());
-            let check_updates = update_setting().and_then(|p| std::fs::read_to_string(p).ok()).map_or(true, |t| t.trim() != "0");
-            let mut app = Viewer { zoom: 1.0, check_updates, shot, ..Default::default() };
-            if app.check_updates && app.shot.is_none() {
+            install_fonts(&cc.egui_ctx);
+            let mut app = Viewer::new(Settings::load(), shot);
+            if app.cfg.check_updates && app.shot.is_none() {
                 app.start_update_check(&cc.egui_ctx);
             }
             if let Some(f) = file {
