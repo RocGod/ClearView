@@ -1,4 +1,4 @@
-// Windows-only helpers: default-app registration and file actions.
+// Windows-only helpers: default-app registration, file actions, sleep prevention, UI language.
 use crate::files::EXTS;
 use std::os::windows::process::CommandExt;
 use std::process::Command;
@@ -62,4 +62,22 @@ pub fn print(path: &std::path::Path) {
 pub fn set_wallpaper(path: &std::path::Path) {
     let s = "Add-Type 'using System.Runtime.InteropServices; public class W{[DllImport(\"user32.dll\",CharSet=CharSet.Unicode)] public static extern int SystemParametersInfo(int a,int b,string c,int d);}'; [W]::SystemParametersInfo(20,0,$env:CV_PATH,3)";
     let _ = ps(path, s);
+}
+
+extern "system" {
+    fn SetThreadExecutionState(flags: u32) -> u32;
+    fn GetUserDefaultUILanguage() -> u16;
+}
+
+/// Keeps the screen and system awake (slideshow), or lets them sleep again. Call from the UI thread.
+pub fn keep_awake(on: bool) {
+    const CONTINUOUS: u32 = 0x8000_0000;
+    const SYSTEM: u32 = 0x1;
+    const DISPLAY: u32 = 0x2;
+    unsafe { SetThreadExecutionState(if on { CONTINUOUS | SYSTEM | DISPLAY } else { CONTINUOUS }) };
+}
+
+/// True when Windows' display language is Chinese (primary language id 0x04).
+pub fn system_is_chinese() -> bool {
+    unsafe { GetUserDefaultUILanguage() & 0x3ff == 0x04 }
 }

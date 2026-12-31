@@ -2,6 +2,7 @@
 // Release builds open without a console window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod files;
+mod i18n;
 mod loader;
 #[cfg(windows)]
 mod platform;
@@ -9,7 +10,9 @@ mod settings;
 mod update;
 
 use eframe::egui::{self, Color32, ColorImage, Key, Rect, Sense, TextureHandle, TextureOptions, Vec2, ViewportCommand, WindowLevel};
+use i18n::tr;
 use files::{is_image, name, natural_cmp, scan, shuffle, EXTS};
+use image::{DynamicImage, RgbaImage};
 use loader::Decoded;
 use settings::{Fit, Settings, SortBy, Theme};
 use std::collections::{HashMap, HashSet};
@@ -21,7 +24,7 @@ use std::time::Duration;
 const SHORT_JUMP: f32 = 500.0;
 const MEDIUM_JUMP: f32 = 1000.0;
 const LONG_JUMP: f32 = 2000.0;
-const SLIDE_SECS: f32 = 3.0; // slideshow rate: 3 seconds (dialog 0x1400068d0, unit index 1 = seconds)
+// Slideshow default is 3 seconds (original dialog 0x1400068d0); now a saved setting.
 const SHOT_FRAMES: u32 = 120;
 const STRIP_H: f32 = 84.0; // thumbnail strip height
 const THUMB: f32 = 72.0; // thumbnail box
@@ -67,6 +70,11 @@ struct Viewer {
     info: Vec<(String, String)>, // rows of the info panel, for `info_for`
     info_for: Option<PathBuf>,
     idle: f32, // seconds since the mouse last moved (hides the cursor in full screen)
+    sys_zh: bool, // Windows display language is Chinese
+    awake: bool,  // sleep prevention currently on
+    cropping: bool,
+    crop: Option<(egui::Pos2, egui::Pos2)>, // drag in screen coordinates
+    img_rect: Rect, // where the image was drawn last frame
 }
 
 fn save_png(img: &ColorImage, path: &Path) -> Result<(), String> {
@@ -124,17 +132,26 @@ fn utc(t: std::time::SystemTime) -> String {
     format!("{y:04}-{m:02}-{d:02} {:02}:{:02} UTC", rem / 3600, rem % 3600 / 60)
 }
 
+fn rot(img: &RgbaImage, turns: u8) -> RgbaImage {
+    match turns {
+        1 => image::imageops::rotate90(img),
+        2 => image::imageops::rotate180(img),
+        3 => image::imageops::rotate270(img),
+        _ => img.clone(),
+    }
+}
+
 fn welcome(ui: &mut egui::Ui) -> bool {
     let muted = pal(ui.ctx()).2;
     let mut open = false;
     ui.vertical_centered(|ui| {
         ui.add_space(ui.available_height() * 0.3);
         ui.heading("Clear View");
-        ui.label("Drop an image here, or open one to start.");
+        ui.label(tr("Drop an image here, or open one to start."));
         ui.add_space(12.0);
-        open = ui.add(egui::Button::new("Open image").fill(ACCENT)).clicked();
+        open = ui.add(egui::Button::new(tr("Open image")).fill(ACCENT)).clicked();
         ui.add_space(18.0);
-        ui.colored_label(muted, "Left/Right browse   +/- zoom   F fit   R rotate   Space slideshow   F11 full screen");
+        ui.colored_label(muted, tr("Left/Right browse   +/- zoom   F fit   R rotate   Space slideshow   F11 full screen"));
     });
     open
 }
@@ -178,6 +195,14 @@ impl Viewer {
             info: vec![],
             info_for: None,
             idle: 0.0,
+            #[cfg(windows)]
+            sys_zh: platform::system_is_chinese(),
+            #[cfg(not(windows))]
+            sys_zh: false,
+            awake: false,
+            cropping: false,
+            crop: None,
+            img_rect: Rect::NOTHING,
         }
     }
 
@@ -198,7 +223,7 @@ impl Viewer {
         }
         list.dedup();
         if list.is_empty() {
-            self.status = "No images found".into();
+            self.status = tr("No images found").into();
             return;
         }
         self.files = list;
@@ -300,31 +325,31 @@ impl Viewer {
         self.info.clear();
         let Some(p) = cur else { return };
         let mut add = |k: &str, v: String| self.info.push((k.to_string(), v));
-        add("Name", name(&p));
-        add("Folder", p.parent().map(|d| d.display().to_string().trim_start_matches(r"\\?\").to_string()).unwrap_or_default());
+        add(tr("Name"), name(&p));
+        add(tr("Folder"), p.parent().map(|d| d.display().to_string().trim_start_matches(r"\\?\").to_string()).unwrap_or_default());
         if let Ok(m) = p.metadata() {
-            add("Size", format!("{:.1} KB", m.len() as f64 / 1024.0));
+            add(tr("Size"), format!("{:.1} KB", m.len() as f64 / 1024.0));
             if let Ok(t) = m.modified() {
-                add("Modified", utc(t));
+                add(tr("Modified"), utc(t));
             }
         }
         if let Some(d) = &self.cur {
             let (w, h) = d.frames[0].0.dimensions();
-            add("Dimensions", format!("{w} x {h} px"));
+            add(tr("Dimensions"), format!("{w} x {h} px"));
             if d.frames.len() > 1 {
-                add("Frames", d.frames.len().to_string());
+                add(tr("Frames"), d.frames.len().to_string());
             }
         }
         let exif = std::fs::File::open(&p).ok().and_then(|f| exif::Reader::new().read_from_container(&mut std::io::BufReader::new(f)).ok());
         if let Some(e) = exif {
             for (k, tag) in [
-                ("Camera", exif::Tag::Model),
-                ("Lens", exif::Tag::LensModel),
-                ("Taken", exif::Tag::DateTimeOriginal),
-                ("Exposure", exif::Tag::ExposureTime),
-                ("Aperture", exif::Tag::FNumber),
-                ("ISO", exif::Tag::PhotographicSensitivity),
-                ("Focal length", exif::Tag::FocalLength),
+                (tr("Camera"), exif::Tag::Model),
+                (tr("Lens"), exif::Tag::LensModel),
+                (tr("Taken"), exif::Tag::DateTimeOriginal),
+                (tr("Exposure"), exif::Tag::ExposureTime),
+                (tr("Aperture"), exif::Tag::FNumber),
+                (tr("ISO"), exif::Tag::PhotographicSensitivity),
+                (tr("Focal length"), exif::Tag::FocalLength),
             ] {
                 if let Some(f) = e.get_field(tag, exif::In::PRIMARY) {
                     add(k, f.display_value().with_unit(&e).to_string().trim_matches('"').to_string());
@@ -340,7 +365,7 @@ impl Viewer {
             .default_width(240.0)
             .frame(egui::Frame::default().fill(panel).inner_margin(egui::Margin::same(10)))
             .show(ctx, |ui| {
-                ui.strong("Info");
+                ui.strong(tr("Info"));
                 ui.add_space(6.0);
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     for (k, v) in &self.info {
@@ -438,7 +463,7 @@ impl Viewer {
                         self.show(d);
                     }
                 }
-                Err(e) if is_cur => self.status = format!("Could not open {}: {e}", name(&path)),
+                Err(e) if is_cur => self.status = format!("{} {}: {e}", tr("Could not open"), name(&path)),
                 Err(_) => {}
             }
         }
@@ -536,17 +561,68 @@ impl Viewer {
         self.files.get(self.index).cloned()
     }
 
-    fn copy_image(&mut self, ctx: &egui::Context) {
-        let Some(d) = &self.cur else { return };
-        let mut img = d.frames[self.frame].0.clone();
-        img = match self.turns {
-            1 => image::imageops::rotate90(&img),
-            2 => image::imageops::rotate180(&img),
-            3 => image::imageops::rotate270(&img),
-            _ => img,
+    /// The frame on screen with the quarter turns applied.
+    fn shown(&self) -> Option<RgbaImage> {
+        Some(rot(&self.cur.as_ref()?.frames[self.frame].0, self.turns))
+    }
+
+    /// Replaces the open image's frames (rotation baked in first, then `f`). The cache keeps the original: edits last until you save or leave.
+    fn transform(&mut self, f: impl Fn(&RgbaImage) -> RgbaImage) {
+        let Some(d) = self.cur.clone() else { return };
+        let frames: Vec<_> = d.frames.iter().map(|(im, ms)| (f(&rot(im, self.turns)), *ms)).collect();
+        self.frame = self.frame.min(frames.len() - 1);
+        self.textures = vec![None; frames.len()];
+        self.cur = Some(Arc::new(Decoded { frames }));
+        self.turns = 0;
+        self.pan = Vec2::ZERO;
+    }
+
+    fn apply_crop(&mut self) {
+        self.cropping = false;
+        let Some((a, b)) = self.crop.take() else { return };
+        let (r, z) = (self.img_rect, self.zoom);
+        let sel = Rect::from_two_pos(a, b).intersect(r);
+        if sel.width() < 2.0 || sel.height() < 2.0 {
+            return;
+        }
+        let (x, y) = (((sel.min.x - r.min.x) / z).round() as u32, ((sel.min.y - r.min.y) / z).round() as u32);
+        let (w, h) = ((sel.width() / z).round() as u32, (sel.height() / z).round() as u32);
+        self.transform(|im| {
+            let (x, y) = (x.min(im.width() - 1), y.min(im.height() - 1));
+            image::imageops::crop_imm(im, x, y, w.min(im.width() - x).max(1), h.min(im.height() - y).max(1)).to_image()
+        });
+    }
+
+    fn save_as(&mut self) {
+        let (Some(img), Some(cur)) = (self.shown(), self.current()) else { return };
+        let stem = cur.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        let mut dlg = rfd::FileDialog::new()
+            .add_filter("PNG", &["png"])
+            .add_filter("JPEG", &["jpg", "jpeg"])
+            .add_filter("BMP", &["bmp"])
+            .add_filter("WebP", &["webp"])
+            .set_file_name(format!("{stem}.png"));
+        if let Some(dir) = cur.parent() {
+            dlg = dlg.set_directory(dir);
+        }
+        let Some(mut path) = dlg.save_file() else { return };
+        if path.extension().is_none() {
+            path.set_extension("png");
+        }
+        let jpeg = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg"));
+        let dynimg = DynamicImage::ImageRgba8(img);
+        // ponytail: saves the frame on screen only (an animation becomes a still); JPEG has no alpha.
+        let res = if jpeg { DynamicImage::ImageRgb8(dynimg.to_rgb8()).save(&path) } else { dynimg.save(&path) };
+        self.status = match res {
+            Ok(()) => format!("{}: {}", tr("Saved"), name(&path)),
+            Err(e) => format!("{}: {e}", tr("Could not save")),
         };
+    }
+
+    fn copy_image(&mut self, ctx: &egui::Context) {
+        let Some(img) = self.shown() else { return };
         ctx.copy_image(ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()));
-        self.status = "Image copied".into();
+        self.status = tr("Image copied").into();
     }
 
     fn delete_current(&mut self, ctx: &egui::Context) {
@@ -556,7 +632,7 @@ impl Viewer {
         #[cfg(not(windows))]
         let ok = std::fs::remove_file(&p).is_ok();
         if !ok {
-            self.status = format!("Could not delete {}", name(&p));
+            self.status = format!("{} {}", tr("Could not delete"), name(&p));
             return;
         }
         self.files.remove(self.index);
@@ -574,9 +650,9 @@ impl Viewer {
         let Some(p) = self.current() else { return };
         let to = p.with_file_name(new);
         if new.is_empty() || to.exists() && to != p {
-            self.status = "Name is empty or already exists".into();
+            self.status = tr("Name is empty or already exists").into();
         } else if let Err(e) = std::fs::rename(&p, &to) {
-            self.status = format!("Rename failed: {e}");
+            self.status = format!("{}: {e}", tr("Rename failed"));
         } else {
             self.files[self.index] = to.clone();
             for (c, _) in self.cache.iter_mut().filter(|(c, _)| *c == p) {
@@ -589,24 +665,24 @@ impl Viewer {
     fn file_actions(&mut self, ui: &mut egui::Ui) {
         let has = self.current().is_some();
         ui.add_enabled_ui(has, |ui| {
-            if ui.add(egui::Button::new("Copy image").shortcut_text("Ctrl+C")).clicked() {
+            if ui.add(egui::Button::new(tr("Copy image")).shortcut_text("Ctrl+C")).clicked() {
                 self.copy_image(ui.ctx());
                 ui.close_menu();
             }
-            if ui.button("Copy file path").clicked() {
+            if ui.button(tr("Copy file path")).clicked() {
                 ui.ctx().copy_text(self.current().map(|p| p.display().to_string()).unwrap_or_default());
                 ui.close_menu();
             }
-            if ui.button("Copy file name").clicked() {
+            if ui.button(tr("Copy file name")).clicked() {
                 ui.ctx().copy_text(self.current().map(|p| name(&p)).unwrap_or_default());
                 ui.close_menu();
             }
             ui.separator();
-            if ui.add(egui::Button::new("Rename...").shortcut_text("F2")).clicked() {
+            if ui.add(egui::Button::new(tr("Rename...")).shortcut_text("F2")).clicked() {
                 self.rename = self.current().map(|p| name(&p));
                 ui.close_menu();
             }
-            if ui.add(egui::Button::new("Delete").shortcut_text("Del")).clicked() {
+            if ui.add(egui::Button::new(tr("Delete")).shortcut_text("Del")).clicked() {
                 self.confirm_delete = true;
                 ui.close_menu();
             }
@@ -614,19 +690,19 @@ impl Viewer {
             {
                 ui.separator();
                 let p = self.current().unwrap_or_default();
-                if ui.button("Show in folder").clicked() {
+                if ui.button(tr("Show in folder")).clicked() {
                     platform::show_in_folder(&p);
                     ui.close_menu();
                 }
-                if ui.button("Properties").clicked() {
+                if ui.button(tr("Properties")).clicked() {
                     platform::properties(&p);
                     ui.close_menu();
                 }
-                if ui.button("Print...").clicked() {
+                if ui.button(tr("Print...")).clicked() {
                     platform::print(&p);
                     ui.close_menu();
                 }
-                if ui.button("Set as desktop wallpaper").clicked() {
+                if ui.button(tr("Set as desktop wallpaper")).clicked() {
                     platform::set_wallpaper(&p);
                     ui.close_menu();
                 }
@@ -637,14 +713,15 @@ impl Viewer {
     fn dialogs(&mut self, ctx: &egui::Context) {
         if self.confirm_delete {
             let n = self.current().map(|p| name(&p)).unwrap_or_default();
-            egui::Window::new("Delete").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-                ui.label(format!("Move \"{n}\" to the Recycle Bin?"));
+            egui::Window::new(tr("Delete")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                ui.strong(n.as_str());
+                ui.label(tr("Move to the Recycle Bin?"));
                 ui.horizontal(|ui| {
-                    if ui.button("Delete").clicked() || ctx.input(|i| i.key_pressed(Key::Enter)) {
+                    if ui.button(tr("Delete")).clicked() || ctx.input(|i| i.key_pressed(Key::Enter)) {
                         self.confirm_delete = false;
                         self.delete_current(ctx);
                     }
-                    if ui.button("Cancel").clicked() || ctx.input(|i| i.key_pressed(Key::Escape)) {
+                    if ui.button(tr("Cancel")).clicked() || ctx.input(|i| i.key_pressed(Key::Escape)) {
                         self.confirm_delete = false;
                     }
                 });
@@ -652,15 +729,15 @@ impl Viewer {
         }
         if let Some(mut text) = self.rename.take() {
             let mut keep = true;
-            egui::Window::new("Rename").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+            egui::Window::new(tr("Rename")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
                 let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(320.0));
                 r.request_focus();
                 ui.horizontal(|ui| {
-                    if ui.button("Rename").clicked() || ctx.input(|i| i.key_pressed(Key::Enter)) {
+                    if ui.button(tr("Rename")).clicked() || ctx.input(|i| i.key_pressed(Key::Enter)) {
                         self.rename_current(text.trim());
                         keep = false;
                     }
-                    if ui.button("Cancel").clicked() || ctx.input(|i| i.key_pressed(Key::Escape)) {
+                    if ui.button(tr("Cancel")).clicked() || ctx.input(|i| i.key_pressed(Key::Escape)) {
                         keep = false;
                     }
                 });
@@ -677,6 +754,15 @@ impl Viewer {
         }
         let m = ctx.input(|i| i.modifiers);
         let k = |key: Key| ctx.input(|i| i.key_pressed(key));
+        if self.cropping {
+            if k(Key::Enter) {
+                self.apply_crop();
+            } else if k(Key::Escape) {
+                self.cropping = false;
+                self.crop = None;
+            }
+            return;
+        }
         if k(Key::ArrowRight) || k(Key::PageDown) {
             self.step(ctx, 1);
         }
@@ -767,139 +853,168 @@ impl Viewer {
     fn top_bar(&mut self, ctx: &egui::Context, want_open: &mut bool) {
         egui::TopBottomPanel::top("top").frame(bar_frame(ctx)).show(ctx, |ui| {
             egui::menu::bar(ui, |ui| {
-                ui.menu_button("File", |ui| {
-                    if ui.add(egui::Button::new("Open...").shortcut_text("Ctrl+O")).clicked() {
+                ui.menu_button(tr("File"), |ui| {
+                    if ui.add(egui::Button::new(tr("Open...")).shortcut_text("Ctrl+O")).clicked() {
                         *want_open = true;
                     }
                     ui.separator();
                     self.file_actions(ui);
                     ui.separator();
-                    if ui.checkbox(&mut self.cfg.check_updates, "Check for updates").changed() {
+                    if ui.checkbox(&mut self.cfg.check_updates, tr("Check for updates")).changed() {
                         if self.cfg.check_updates {
                             self.start_update_check(ctx);
                         }
                     }
                     #[cfg(windows)]
-                    if ui.button("Set as default image viewer").clicked() {
+                    if ui.button(tr("Set as default image viewer")).clicked() {
                         platform::set_default_app();
                     }
                     ui.separator();
-                    if ui.button("Exit").clicked() {
+                    if ui.button(tr("Exit")).clicked() {
                         ctx.send_viewport_cmd(ViewportCommand::Close);
                     }
                 });
-                ui.menu_button("Image", |ui| {
-                    if ui.add(egui::Button::new("Previous").shortcut_text("Left")).clicked() {
+                ui.menu_button(tr("Image"), |ui| {
+                    if ui.add(egui::Button::new(tr("Previous")).shortcut_text("Left")).clicked() {
                         self.step(ctx, -1);
                     }
-                    if ui.add(egui::Button::new("Next").shortcut_text("Right")).clicked() {
+                    if ui.add(egui::Button::new(tr("Next")).shortcut_text("Right")).clicked() {
                         self.step(ctx, 1);
                     }
                     ui.separator();
-                    if ui.add(egui::Button::new("Rotate left").shortcut_text("Shift+R")).clicked() {
+                    if ui.add(egui::Button::new(tr("Rotate left")).shortcut_text("Shift+R")).clicked() {
                         self.rotate(false);
                     }
-                    if ui.add(egui::Button::new("Rotate right").shortcut_text("R")).clicked() {
+                    if ui.add(egui::Button::new(tr("Rotate right")).shortcut_text("R")).clicked() {
                         self.rotate(true);
                     }
+                    ui.separator();
+                    let has = self.cur.is_some();
+                    ui.add_enabled_ui(has, |ui| {
+                        if ui.button(tr("Flip horizontal")).clicked() {
+                            self.transform(|i| image::imageops::flip_horizontal(i));
+                            ui.close_menu();
+                        }
+                        if ui.button(tr("Flip vertical")).clicked() {
+                            self.transform(|i| image::imageops::flip_vertical(i));
+                            ui.close_menu();
+                        }
+                        if ui.button(tr("Crop...")).clicked() {
+                            self.cropping = true;
+                            self.crop = None;
+                            ui.close_menu();
+                        }
+                        if ui.button(tr("Save as...")).clicked() {
+                            ui.close_menu();
+                            self.save_as();
+                        }
+                    });
                 });
-                ui.menu_button("View", |ui| {
-                    if ui.add(egui::Button::new("Zoom in").shortcut_text("+")).clicked() {
+                ui.menu_button(tr("View"), |ui| {
+                    if ui.add(egui::Button::new(tr("Zoom in")).shortcut_text("+")).clicked() {
                         self.zoom_by(1.25);
                     }
-                    if ui.add(egui::Button::new("Zoom out").shortcut_text("-")).clicked() {
+                    if ui.add(egui::Button::new(tr("Zoom out")).shortcut_text("-")).clicked() {
                         self.zoom_by(0.8);
                     }
-                    if ui.add(egui::Button::new("Actual size (100%)").shortcut_text("0")).clicked() {
+                    if ui.add(egui::Button::new(tr("Actual size (100%)")).shortcut_text("0")).clicked() {
                         self.set_zoom(1.0);
                     }
                     ui.separator();
-                    ui.selectable_value(&mut self.cfg.fit, Fit::Manual, "Manual zoom");
-                    ui.selectable_value(&mut self.cfg.fit, Fit::Fit, "Fit window");
-                    ui.selectable_value(&mut self.cfg.fit, Fit::BestFit, "Best fit");
+                    ui.selectable_value(&mut self.cfg.fit, Fit::Manual, tr("Manual zoom"));
+                    ui.selectable_value(&mut self.cfg.fit, Fit::Fit, tr("Fit window"));
+                    ui.selectable_value(&mut self.cfg.fit, Fit::BestFit, tr("Best fit"));
                     ui.separator();
-                    if ui.add(egui::Button::new("Full screen").shortcut_text("F11")).clicked() {
+                    if ui.add(egui::Button::new(tr("Full screen")).shortcut_text("F11")).clicked() {
                         self.set_fullscreen(ctx, !self.fullscreen);
                     }
                     ui.separator();
-                    ui.checkbox(&mut self.cfg.strip, "Thumbnail strip");
-                    ui.add(egui::Checkbox::new(&mut self.cfg.info, "Info panel")).on_hover_text("Shortcut: I");
-                    ui.menu_button("Background", |ui| {
-                        for (v, l) in [(0, "Theme"), (1, "Black"), (2, "Grey"), (3, "White")] {
+                    ui.checkbox(&mut self.cfg.strip, tr("Thumbnail strip"));
+                    ui.add(egui::Checkbox::new(&mut self.cfg.info, tr("Info panel"))).on_hover_text("Shortcut: I");
+                    ui.menu_button(tr("Background"), |ui| {
+                        for (v, l) in [(0, tr("Theme")), (1, tr("Black")), (2, tr("Grey")), (3, tr("White"))] {
                             ui.selectable_value(&mut self.cfg.bg, v, l);
                         }
                     });
-                    ui.menu_button("Theme", |ui| {
-                        for (v, l) in [(Theme::System, "System"), (Theme::Dark, "Dark"), (Theme::Light, "Light")] {
+                    ui.menu_button(tr("Language"), |ui| {
+                        for (v, l) in [(0, tr("Auto")), (1, "English"), (2, "简体中文")] {
+                            ui.selectable_value(&mut self.cfg.lang, v, l);
+                        }
+                    });
+                    ui.menu_button(tr("Theme"), |ui| {
+                        for (v, l) in [(Theme::System, tr("System")), (Theme::Dark, tr("Dark")), (Theme::Light, tr("Light"))] {
                             ui.selectable_value(&mut self.cfg.theme, v, l);
                         }
                     });
                 });
-                ui.menu_button("Sort", |ui| {
+                ui.menu_button(tr("Sort"), |ui| {
                     let mut resort = false;
-                    for (v, l) in [(SortBy::Name, "Name"), (SortBy::Size, "Size"), (SortBy::Modified, "Date modified"), (SortBy::Created, "Date created")] {
+                    for (v, l) in [(SortBy::Name, tr("Name")), (SortBy::Size, tr("Size")), (SortBy::Modified, tr("Date modified")), (SortBy::Created, tr("Date created"))] {
                         resort |= ui.selectable_value(&mut self.cfg.sort, v, l).changed();
                     }
                     ui.separator();
-                    resort |= ui.checkbox(&mut self.cfg.descending, "Descending").changed();
-                    resort |= ui.checkbox(&mut self.cfg.shuffle, "Shuffle").changed();
+                    resort |= ui.checkbox(&mut self.cfg.descending, tr("Descending")).changed();
+                    resort |= ui.checkbox(&mut self.cfg.shuffle, tr("Shuffle")).changed();
                     if resort {
                         self.sort_files();
                     }
                 });
-                ui.menu_button("Slideshow", |ui| {
-                    let play = if self.slideshow { "Pause" } else { "Start" };
+                ui.menu_button(tr("Slideshow"), |ui| {
+                    let play = if self.slideshow { tr("Pause") } else { tr("Start") };
                     if ui.add(egui::Button::new(play).shortcut_text("Space")).clicked() {
                         self.slideshow = !self.slideshow;
                         self.slide_timer = 0.0;
                     }
+                    ui.separator();
+                    ui.add(egui::Slider::new(&mut self.cfg.slide_secs, 1..=60).text(tr("Interval")).suffix(" s"));
+                    ui.checkbox(&mut self.cfg.slide_loop, tr("Loop"));
                 });
             });
         });
         egui::TopBottomPanel::top("tools").frame(bar_frame(ctx)).show(ctx, |ui| {
             ui.horizontal(|ui| {
-                if tool(ui, "Open", "Open (Ctrl+O)") {
+                if tool(ui, tr("Open"), tr("Open (Ctrl+O)")) {
                     *want_open = true;
                 }
                 ui.separator();
-                if tool(ui, "\u{25C0}", "Previous (Left)") {
+                if tool(ui, "\u{25C0}", tr("Previous (Left)")) {
                     self.step(ctx, -1);
                 }
-                if tool(ui, "\u{25B6}", "Next (Right)") {
+                if tool(ui, "\u{25B6}", tr("Next (Right)")) {
                     self.step(ctx, 1);
                 }
                 ui.separator();
-                if tool(ui, "\u{2796}", "Zoom out (-)") {
+                if tool(ui, "\u{2796}", tr("Zoom out (-)")) {
                     self.zoom_by(0.8);
                 }
-                if tool(ui, "\u{2795}", "Zoom in (+)") {
+                if tool(ui, "\u{2795}", tr("Zoom in (+)")) {
                     self.zoom_by(1.25);
                 }
-                if tool(ui, "1:1", "Actual size (0)") {
+                if tool(ui, "1:1", tr("Actual size (0)")) {
                     self.set_zoom(1.0);
                 }
-                if tool(ui, "\u{2B1C}", "Fit window (F)") {
+                if tool(ui, "\u{2B1C}", tr("Fit window (F)")) {
                     self.cfg.fit = Fit::Fit;
                 }
                 ui.separator();
-                if tool(ui, "\u{21BA}", "Rotate left (Shift+R)") {
+                if tool(ui, "\u{21BA}", tr("Rotate left (Shift+R)")) {
                     self.rotate(false);
                 }
-                if tool(ui, "\u{21BB}", "Rotate right (R)") {
+                if tool(ui, "\u{21BB}", tr("Rotate right (R)")) {
                     self.rotate(true);
                 }
-                if tool(ui, "Copy", "Copy image (Ctrl+C)") {
+                if tool(ui, tr("Copy"), tr("Copy image (Ctrl+C)")) {
                     self.copy_image(ctx);
                 }
-                if tool(ui, "\u{1F5D1}", "Delete (Del)") {
+                if tool(ui, "\u{1F5D1}", tr("Delete (Del)")) {
                     self.confirm_delete = self.current().is_some();
                 }
                 ui.separator();
-                if tool(ui, if self.slideshow { "\u{23F8}" } else { "\u{23F5}" }, "Slideshow (Space)") {
+                if tool(ui, if self.slideshow { "\u{23F8}" } else { "\u{23F5}" }, tr("Slideshow (Space)")) {
                     self.slideshow = !self.slideshow;
                     self.slide_timer = 0.0;
                 }
-                if tool(ui, "\u{26F6}", "Full screen (F11)") {
+                if tool(ui, "\u{26F6}", tr("Full screen (F11)")) {
                     self.set_fullscreen(ctx, !self.fullscreen);
                 }
             });
@@ -910,19 +1025,22 @@ impl Viewer {
         egui::TopBottomPanel::bottom("bottom").frame(bar_frame(ctx)).show(ctx, |ui| {
             let muted = pal(ctx).2;
             ui.horizontal(|ui| {
-                let title = self.files.get(self.index).map(|p| name(p)).unwrap_or_else(|| "No image open".into());
+                let title = self.files.get(self.index).map(|p| name(p)).unwrap_or_else(|| tr("No image open").into());
                 ui.strong(title.as_str());
                 if !self.files.is_empty() {
-                    ui.colored_label(muted, format!("{} of {}", self.index + 1, self.files.len()));
+                    ui.colored_label(muted, format!("{} {} {}", self.index + 1, tr("of"), self.files.len()));
                 }
                 if let Some(s) = self.image_size() {
                     ui.colored_label(muted, format!("{} x {} px", s.x, s.y));
                     ui.colored_label(muted, format!("{:.0}%", self.zoom * 100.0));
                 }
+                if self.cropping {
+                    ui.colored_label(ACCENT, tr("Drag to select the area, Enter to apply, Esc to cancel"));
+                }
                 if self.install_rx.is_some() {
-                    ui.colored_label(ACCENT, "Downloading update...");
+                    ui.colored_label(ACCENT, tr("Downloading update..."));
                 } else if let Some(t) = self.update.clone() {
-                    if ui.add(egui::Button::new(format!("Install update {t}")).fill(ACCENT)).clicked() {
+                    if ui.add(egui::Button::new(format!("{} {t}", tr("Install update"))).fill(ACCENT)).clicked() {
                         self.status.clear();
                         self.install_rx = Some(update::spawn_download(ctx.clone(), t));
                     }
@@ -965,7 +1083,7 @@ impl Viewer {
             let disp = sz * self.zoom;
             let max = ((disp - rect.size()) * 0.5).max(Vec2::ZERO);
             // Mouse: double-click = full screen, middle click = fit/actual size, back/forward buttons browse.
-            if resp.double_clicked() {
+            if resp.double_clicked() && !self.cropping {
                 self.set_fullscreen(ctx, !self.fullscreen);
             }
             if resp.middle_clicked() {
@@ -978,13 +1096,27 @@ impl Viewer {
             if fwd {
                 self.step(ctx, 1);
             }
-            if resp.dragged() {
+            if resp.dragged() && !self.cropping {
                 self.pan += resp.drag_delta();
             }
             self.pan = Vec2::new(self.pan.x.clamp(-max.x, max.x), self.pan.y.clamp(-max.y, max.y));
             let r = Rect::from_center_size(rect.center() + self.pan, disp);
             let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
             ui.painter().image(tex.id(), r, uv, Color32::WHITE);
+            self.img_rect = r;
+            if self.cropping {
+                if resp.drag_started() {
+                    self.crop = ctx.pointer_interact_pos().map(|p| (p, p));
+                }
+                if let (true, Some(c), Some(p)) = (resp.dragged(), self.crop.as_mut(), ctx.pointer_interact_pos()) {
+                    c.1 = p;
+                }
+                if let Some((a, b)) = self.crop {
+                    let s = Rect::from_two_pos(a, b);
+                    ui.painter().rect_filled(s, 0.0, ACCENT.gamma_multiply(0.15));
+                    ui.painter().rect_stroke(s, 0.0, egui::Stroke::new(2.0_f32, ACCENT), egui::StrokeKind::Middle);
+                }
+            }
             resp.context_menu(|ui| self.file_actions(ui));
         });
     }
@@ -997,7 +1129,7 @@ impl eframe::App for Viewer {
         if let Some(r) = self.install_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.install_rx = None;
             // The silent per-user installer replaces the files and relaunches the app, so quit once it starts.
-            match r.and_then(|p| std::process::Command::new(p).args(["/SILENT", "/CLOSEAPPLICATIONS"]).spawn().map_err(|_| "Could not start the installer".to_string())) {
+            match r.and_then(|p| std::process::Command::new(p).args(["/SILENT", "/CLOSEAPPLICATIONS"]).spawn().map_err(|_| tr("Could not start the installer").to_string())) {
                 Ok(_) => ctx.send_viewport_cmd(ViewportCommand::Close),
                 Err(e) => self.status = e,
             }
@@ -1008,6 +1140,16 @@ impl eframe::App for Viewer {
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
         if !dropped.is_empty() {
             self.open_paths(ctx, dropped);
+        }
+        i18n::set_chinese(match self.cfg.lang {
+            1 => false,
+            2 => true,
+            _ => self.sys_zh,
+        });
+        if self.slideshow != self.awake {
+            self.awake = self.slideshow;
+            #[cfg(windows)]
+            platform::keep_awake(self.awake); // no sleep or screen-off while a slideshow runs
         }
         self.poll_loader();
         self.poll_thumbs(ctx);
@@ -1030,9 +1172,13 @@ impl eframe::App for Viewer {
         });
         if self.slideshow && !self.files.is_empty() {
             self.slide_timer += ctx.input(|i| i.unstable_dt);
-            if self.slide_timer >= SLIDE_SECS {
+            if self.slide_timer >= self.cfg.slide_secs as f32 {
                 self.slide_timer = 0.0;
-                self.step(ctx, 1);
+                if !self.cfg.slide_loop && self.index + 1 >= self.files.len() {
+                    self.slideshow = false;
+                } else {
+                    self.step(ctx, 1);
+                }
             }
             ctx.request_repaint_after(Duration::from_millis(100));
         }
@@ -1072,21 +1218,37 @@ fn style(ctx: &egui::Context) {
 }
 
 fn main() -> eframe::Result {
-    let mut file = None;
+    // Switches: --fullscreen, --slideshow, --interval N, --sort name|size|modified|created, --desc, --shuffle. Other arguments are files or folders.
+    let mut paths = vec![];
     let mut shot = None;
+    let (mut full, mut slide) = (false, false);
+    let mut cfg = Settings::load();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
-        if a == "--screenshot" {
-            shot = args.next().map(PathBuf::from);
-        } else {
-            file = Some(PathBuf::from(a));
+        match a.as_str() {
+            "--screenshot" => shot = args.next().map(PathBuf::from),
+            "--fullscreen" | "-f" => full = true,
+            "--slideshow" => slide = true,
+            "--desc" => cfg.descending = true,
+            "--shuffle" => cfg.shuffle = true,
+            "--interval" => cfg.slide_secs = args.next().and_then(|v| v.parse::<u8>().ok()).map_or(cfg.slide_secs, |n| n.clamp(1, 120)),
+            "--sort" => {
+                cfg.sort = match args.next().as_deref() {
+                    Some("size") => SortBy::Size,
+                    Some("modified") => SortBy::Modified,
+                    Some("created") => SortBy::Created,
+                    _ => SortBy::Name,
+                }
+            }
+            _ => paths.push(PathBuf::from(a)),
         }
     }
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Clear View")
         .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap())
         .with_inner_size([1100.0, 720.0])
-        .with_min_inner_size([520.0, 360.0]);
+        .with_min_inner_size([520.0, 360.0])
+        .with_fullscreen(full);
     if shot.is_some() {
         // Screenshot check: draw without taking focus, and stay behind other windows.
         viewport = viewport.with_active(false).with_window_level(WindowLevel::AlwaysOnBottom);
@@ -1098,12 +1260,14 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             style(&cc.egui_ctx);
             install_fonts(&cc.egui_ctx);
-            let mut app = Viewer::new(Settings::load(), shot);
+            let mut app = Viewer::new(cfg, shot);
+            app.fullscreen = full;
+            app.slideshow = slide;
             if app.cfg.check_updates && app.shot.is_none() {
                 app.start_update_check(&cc.egui_ctx);
             }
-            if let Some(f) = file {
-                app.open(&cc.egui_ctx, f);
+            if !paths.is_empty() {
+                app.open_paths(&cc.egui_ctx, paths);
             }
             Ok(Box::new(app))
         }),
