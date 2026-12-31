@@ -64,6 +64,9 @@ struct Viewer {
     thumb_tx: mpsc::Sender<(PathBuf, Option<ColorImage>)>,
     thumb_rx: mpsc::Receiver<(PathBuf, Option<ColorImage>)>,
     strip_index: usize, // image the strip last scrolled to
+    info: Vec<(String, String)>, // rows of the info panel, for `info_for`
+    info_for: Option<PathBuf>,
+    idle: f32, // seconds since the mouse last moved (hides the cursor in full screen)
 }
 
 fn save_png(img: &ColorImage, path: &Path) -> Result<(), String> {
@@ -103,6 +106,22 @@ fn bar_frame(ctx: &egui::Context) -> egui::Frame {
 fn tool(ui: &mut egui::Ui, icon: &str, tip: &str) -> bool {
     let b = egui::Button::new(egui::RichText::new(icon).size(16.0)).frame(false).min_size(Vec2::new(30.0, 26.0));
     ui.add(b).on_hover_text(tip).clicked()
+}
+
+// Seconds since 1970 to "YYYY-MM-DD HH:MM" in UTC (ponytail: no local time zone without a date crate).
+fn utc(t: std::time::SystemTime) -> String {
+    let s = t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) as i64;
+    let (days, rem) = (s.div_euclid(86400), s.rem_euclid(86400));
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z.rem_euclid(146097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + (m <= 2) as i64;
+    format!("{y:04}-{m:02}-{d:02} {:02}:{:02} UTC", rem / 3600, rem % 3600 / 60)
 }
 
 fn welcome(ui: &mut egui::Ui) -> bool {
@@ -156,6 +175,9 @@ impl Viewer {
             thumb_tx,
             thumb_rx,
             strip_index: usize::MAX,
+            info: vec![],
+            info_for: None,
+            idle: 0.0,
         }
     }
 
@@ -266,6 +288,68 @@ impl Viewer {
         if self.cfg.fit == Fit::Manual {
             self.cfg.fit = Fit::Fit; // every new image opens fully visible
         }
+    }
+
+    /// File and camera details for the info panel, rebuilt when the image changes.
+    fn refresh_info(&mut self) {
+        let cur = self.current();
+        if cur == self.info_for {
+            return;
+        }
+        self.info_for = cur.clone();
+        self.info.clear();
+        let Some(p) = cur else { return };
+        let mut add = |k: &str, v: String| self.info.push((k.to_string(), v));
+        add("Name", name(&p));
+        add("Folder", p.parent().map(|d| d.display().to_string().trim_start_matches(r"\\?\").to_string()).unwrap_or_default());
+        if let Ok(m) = p.metadata() {
+            add("Size", format!("{:.1} KB", m.len() as f64 / 1024.0));
+            if let Ok(t) = m.modified() {
+                add("Modified", utc(t));
+            }
+        }
+        if let Some(d) = &self.cur {
+            let (w, h) = d.frames[0].0.dimensions();
+            add("Dimensions", format!("{w} x {h} px"));
+            if d.frames.len() > 1 {
+                add("Frames", d.frames.len().to_string());
+            }
+        }
+        let exif = std::fs::File::open(&p).ok().and_then(|f| exif::Reader::new().read_from_container(&mut std::io::BufReader::new(f)).ok());
+        if let Some(e) = exif {
+            for (k, tag) in [
+                ("Camera", exif::Tag::Model),
+                ("Lens", exif::Tag::LensModel),
+                ("Taken", exif::Tag::DateTimeOriginal),
+                ("Exposure", exif::Tag::ExposureTime),
+                ("Aperture", exif::Tag::FNumber),
+                ("ISO", exif::Tag::PhotographicSensitivity),
+                ("Focal length", exif::Tag::FocalLength),
+            ] {
+                if let Some(f) = e.get_field(tag, exif::In::PRIMARY) {
+                    add(k, f.display_value().with_unit(&e).to_string().trim_matches('"').to_string());
+                }
+            }
+        }
+    }
+
+    fn info_panel(&mut self, ctx: &egui::Context) {
+        self.refresh_info();
+        let (_, panel, muted) = pal(ctx);
+        egui::SidePanel::right("info")
+            .default_width(240.0)
+            .frame(egui::Frame::default().fill(panel).inner_margin(egui::Margin::same(10)))
+            .show(ctx, |ui| {
+                ui.strong("Info");
+                ui.add_space(6.0);
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    for (k, v) in &self.info {
+                        ui.colored_label(muted, k);
+                        ui.add(egui::Label::new(v).wrap());
+                        ui.add_space(4.0);
+                    }
+                });
+            });
     }
 
     fn poll_thumbs(&mut self, ctx: &egui::Context) {
@@ -649,6 +733,9 @@ impl Viewer {
         if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy))) {
             self.copy_image(ctx);
         }
+        if k(Key::I) && !m.ctrl {
+            self.cfg.info = !self.cfg.info;
+        }
         if k(Key::O) && m.ctrl {
             self.open_dialog(ctx);
         }
@@ -736,6 +823,12 @@ impl Viewer {
                     }
                     ui.separator();
                     ui.checkbox(&mut self.cfg.strip, "Thumbnail strip");
+                    ui.add(egui::Checkbox::new(&mut self.cfg.info, "Info panel")).on_hover_text("Shortcut: I");
+                    ui.menu_button("Background", |ui| {
+                        for (v, l) in [(0, "Theme"), (1, "Black"), (2, "Grey"), (3, "White")] {
+                            ui.selectable_value(&mut self.cfg.bg, v, l);
+                        }
+                    });
                     ui.menu_button("Theme", |ui| {
                         for (v, l) in [(Theme::System, "System"), (Theme::Dark, "Dark"), (Theme::Light, "Light")] {
                             ui.selectable_value(&mut self.cfg.theme, v, l);
@@ -842,7 +935,16 @@ impl Viewer {
     }
 
     fn canvas(&mut self, ctx: &egui::Context, want_open: &mut bool) {
-        let bg = if self.fullscreen { Color32::BLACK } else { pal(ctx).0 };
+        let bg = if self.fullscreen {
+            Color32::BLACK
+        } else {
+            match self.cfg.bg {
+                1 => Color32::BLACK,
+                2 => Color32::from_gray(110),
+                3 => Color32::WHITE,
+                _ => pal(ctx).0,
+            }
+        };
         egui::CentralPanel::default().frame(egui::Frame::default().fill(bg)).show(ctx, |ui| {
             let rect = ui.max_rect();
             // interact() does not move the layout cursor, so the welcome text below stays visible.
@@ -862,6 +964,20 @@ impl Viewer {
             }
             let disp = sz * self.zoom;
             let max = ((disp - rect.size()) * 0.5).max(Vec2::ZERO);
+            // Mouse: double-click = full screen, middle click = fit/actual size, back/forward buttons browse.
+            if resp.double_clicked() {
+                self.set_fullscreen(ctx, !self.fullscreen);
+            }
+            if resp.middle_clicked() {
+                if self.cfg.fit == Fit::Manual { self.cfg.fit = Fit::Fit } else { self.set_zoom(1.0) }
+            }
+            let (back, fwd) = ctx.input(|i| (i.pointer.button_clicked(egui::PointerButton::Extra1), i.pointer.button_clicked(egui::PointerButton::Extra2)));
+            if back {
+                self.step(ctx, -1);
+            }
+            if fwd {
+                self.step(ctx, 1);
+            }
             if resp.dragged() {
                 self.pan += resp.drag_delta();
             }
@@ -895,6 +1011,17 @@ impl eframe::App for Viewer {
         }
         self.poll_loader();
         self.poll_thumbs(ctx);
+        // Full screen: hide the cursor after 2 s without movement.
+        if ctx.input(|i| i.pointer.delta() != Vec2::ZERO) {
+            self.idle = 0.0;
+        } else {
+            self.idle += ctx.input(|i| i.unstable_dt);
+        }
+        if self.fullscreen && self.idle > 2.0 {
+            ctx.set_cursor_icon(egui::CursorIcon::None);
+        } else if self.fullscreen {
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
         self.animate(ctx);
         ctx.set_theme(match self.cfg.theme {
             Theme::System => egui::ThemePreference::System,
@@ -913,6 +1040,9 @@ impl eframe::App for Viewer {
         if !self.fullscreen {
             self.top_bar(ctx, &mut want_open);
             self.status_bar(ctx);
+            if self.cfg.info {
+                self.info_panel(ctx);
+            }
             if self.cfg.strip && self.files.len() > 1 {
                 self.strip(ctx);
             }
