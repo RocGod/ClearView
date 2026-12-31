@@ -77,7 +77,7 @@ Push a version tag:
 
 ```
 git tag v0.3.0
-git push origin v0.2.0
+git push origin v0.3.0
 ```
 
 GitHub Actions (`.github/workflows/release.yml`) builds the exe and the installer and attaches `ClearView-windows.zip` and `ClearView-Setup.exe` to a new Release. You can also start the workflow by hand from the Actions tab (it builds without publishing).
