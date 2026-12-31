@@ -25,7 +25,9 @@ Windows may show a SmartScreen warning because the exe is unsigned. Choose **Mor
 - Fit modes: Zoom, Fit window, Best fit (shrinks big images only)
 - Rotate left / right
 - Sort by name, size, date modified or created, or shuffle
-- Slideshow (3 seconds per image) and full screen
+- Slideshow with an adjustable interval (1 to 60 seconds) and loop option; the PC is kept awake while it plays. Full screen too
+- Flip, crop (drag a box, `Enter` to apply) and Save as PNG, JPEG, BMP or WebP (Image menu); the original file is never changed
+- English and Chinese (简体中文) interface: View → Language, or follow the Windows language
 - Drag and drop images or a folder onto the window; the next and previous images are preloaded, so browsing is instant
 - File actions: copy image / path / name, rename (`F2`), delete to the Recycle Bin (`Del`), show in folder, properties, print, set as wallpaper, all also in the right-click menu
 - Natural sort order (`img2` before `img10`) and a Date created sort; your fit and sort choices are remembered
@@ -36,6 +38,21 @@ Windows may show a SmartScreen warning because the exe is unsigned. Choose **Mor
 - Info panel (`I`): file details and camera EXIF data
 - Mouse: double-click for full screen, middle-click to switch fit / 100%, side buttons to browse; the cursor hides in full screen
 - Checks GitHub for new releases at startup and installs them with one click (File → Check for updates turns it off)
+
+## Command line
+
+```
+ClearView.exe [options] [files or folders...]
+```
+
+| Option | Effect |
+| --- | --- |
+| `--fullscreen`, `-f` | Start in full screen |
+| `--slideshow` | Start the slideshow |
+| `--interval N` | Slideshow seconds per image (1 to 120) |
+| `--sort name\|size\|modified\|created` | Sort order |
+| `--desc` | Descending order |
+| `--shuffle` | Random order |
 
 ## Keyboard shortcuts
 
@@ -76,8 +93,8 @@ To build the installer yourself, install [Inno Setup 6](https://jrsoftware.org/i
 Push a version tag:
 
 ```
-git tag v0.3.0
-git push origin v0.3.0
+git tag v0.4.0
+git push origin v0.4.0
 ```
 
 GitHub Actions (`.github/workflows/release.yml`) builds the exe and the installer and attaches `ClearView-windows.zip` and `ClearView-Setup.exe` to a new Release. You can also start the workflow by hand from the Actions tab (it builds without publishing).
