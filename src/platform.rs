@@ -34,3 +34,32 @@ pub fn set_default_app() {
     reg(r"Software\RegisteredApplications", Some("ClearView"), r"Software\ClearView\Capabilities");
     let _ = hidden("cmd").args(["/c", "start", "", "ms-settings:defaultapps?registeredAppUser=ClearView"]).spawn();
 }
+
+// ponytail: file actions shell out to PowerShell/explorer (path passed via env, so no quoting issues); a native COM binding would be faster to start.
+fn ps(path: &std::path::Path, script: &str) -> std::io::Result<std::process::Child> {
+    hidden("powershell").args(["-NoProfile", "-NonInteractive", "-Command", script]).env("CV_PATH", path).spawn()
+}
+
+/// Moves the file to the Recycle Bin (with Windows' own confirmation off: the app asks first).
+pub fn recycle(path: &std::path::Path) -> bool {
+    let s = "Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($env:CV_PATH,'OnlyErrorDialogs','SendToRecycleBin')";
+    ps(path, s).and_then(|mut c| c.wait()).is_ok_and(|s| s.success())
+}
+
+pub fn show_in_folder(path: &std::path::Path) {
+    let _ = Command::new("explorer").arg(format!("/select,{}", path.display())).spawn();
+}
+
+pub fn properties(path: &std::path::Path) {
+    let s = "$f=Get-Item -LiteralPath $env:CV_PATH; $sh=New-Object -ComObject Shell.Application; $sh.NameSpace($f.DirectoryName).ParseName($f.Name).InvokeVerb('properties'); Start-Sleep 60";
+    let _ = ps(path, s);
+}
+
+pub fn print(path: &std::path::Path) {
+    let _ = ps(path, "Start-Process -LiteralPath $env:CV_PATH -Verb Print");
+}
+
+pub fn set_wallpaper(path: &std::path::Path) {
+    let s = "Add-Type 'using System.Runtime.InteropServices; public class W{[DllImport(\"user32.dll\",CharSet=CharSet.Unicode)] public static extern int SystemParametersInfo(int a,int b,string c,int d);}'; [W]::SystemParametersInfo(20,0,$env:CV_PATH,3)";
+    let _ = ps(path, s);
+}

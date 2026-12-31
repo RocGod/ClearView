@@ -56,6 +56,8 @@ struct Viewer {
     update_rx: Option<mpsc::Receiver<String>>,
     update: Option<String>, // newer release tag, once found
     install_rx: Option<mpsc::Receiver<Result<PathBuf, String>>>, // installer download in progress
+    confirm_delete: bool,
+    rename: Option<String>, // new name being typed
 }
 
 fn save_png(img: &ColorImage, path: &Path) -> Result<(), String> {
@@ -125,6 +127,8 @@ impl Viewer {
             update_rx: None,
             update: None,
             install_rx: None,
+            confirm_delete: false,
+            rename: None,
         }
     }
 
@@ -344,7 +348,149 @@ impl Viewer {
         ctx.send_viewport_cmd(ViewportCommand::Fullscreen(on));
     }
 
+    fn current(&self) -> Option<PathBuf> {
+        self.files.get(self.index).cloned()
+    }
+
+    fn copy_image(&mut self, ctx: &egui::Context) {
+        let Some(d) = &self.cur else { return };
+        let mut img = d.frames[self.frame].0.clone();
+        img = match self.turns {
+            1 => image::imageops::rotate90(&img),
+            2 => image::imageops::rotate180(&img),
+            3 => image::imageops::rotate270(&img),
+            _ => img,
+        };
+        ctx.copy_image(ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()));
+        self.status = "Image copied".into();
+    }
+
+    fn delete_current(&mut self, ctx: &egui::Context) {
+        let Some(p) = self.current() else { return };
+        #[cfg(windows)]
+        let ok = platform::recycle(&p);
+        #[cfg(not(windows))]
+        let ok = std::fs::remove_file(&p).is_ok();
+        if !ok {
+            self.status = format!("Could not delete {}", name(&p));
+            return;
+        }
+        self.files.remove(self.index);
+        self.cache.retain(|(c, _)| *c != p);
+        if self.files.is_empty() {
+            self.cur = None;
+            self.textures.clear();
+        } else {
+            self.index = self.index.min(self.files.len() - 1);
+            self.goto(ctx);
+        }
+    }
+
+    fn rename_current(&mut self, new: &str) {
+        let Some(p) = self.current() else { return };
+        let to = p.with_file_name(new);
+        if new.is_empty() || to.exists() && to != p {
+            self.status = "Name is empty or already exists".into();
+        } else if let Err(e) = std::fs::rename(&p, &to) {
+            self.status = format!("Rename failed: {e}");
+        } else {
+            self.files[self.index] = to.clone();
+            for (c, _) in self.cache.iter_mut().filter(|(c, _)| *c == p) {
+                *c = to.clone();
+            }
+        }
+    }
+
+    /// Actions shared by the File menu and the right-click menu.
+    fn file_actions(&mut self, ui: &mut egui::Ui) {
+        let has = self.current().is_some();
+        ui.add_enabled_ui(has, |ui| {
+            if ui.add(egui::Button::new("Copy image").shortcut_text("Ctrl+C")).clicked() {
+                self.copy_image(ui.ctx());
+                ui.close_menu();
+            }
+            if ui.button("Copy file path").clicked() {
+                ui.ctx().copy_text(self.current().map(|p| p.display().to_string()).unwrap_or_default());
+                ui.close_menu();
+            }
+            if ui.button("Copy file name").clicked() {
+                ui.ctx().copy_text(self.current().map(|p| name(&p)).unwrap_or_default());
+                ui.close_menu();
+            }
+            ui.separator();
+            if ui.add(egui::Button::new("Rename...").shortcut_text("F2")).clicked() {
+                self.rename = self.current().map(|p| name(&p));
+                ui.close_menu();
+            }
+            if ui.add(egui::Button::new("Delete").shortcut_text("Del")).clicked() {
+                self.confirm_delete = true;
+                ui.close_menu();
+            }
+            #[cfg(windows)]
+            {
+                ui.separator();
+                let p = self.current().unwrap_or_default();
+                if ui.button("Show in folder").clicked() {
+                    platform::show_in_folder(&p);
+                    ui.close_menu();
+                }
+                if ui.button("Properties").clicked() {
+                    platform::properties(&p);
+                    ui.close_menu();
+                }
+                if ui.button("Print...").clicked() {
+                    platform::print(&p);
+                    ui.close_menu();
+                }
+                if ui.button("Set as desktop wallpaper").clicked() {
+                    platform::set_wallpaper(&p);
+                    ui.close_menu();
+                }
+            }
+        });
+    }
+
+    fn dialogs(&mut self, ctx: &egui::Context) {
+        if self.confirm_delete {
+            let n = self.current().map(|p| name(&p)).unwrap_or_default();
+            egui::Window::new("Delete").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                ui.label(format!("Move \"{n}\" to the Recycle Bin?"));
+                ui.horizontal(|ui| {
+                    if ui.button("Delete").clicked() || ctx.input(|i| i.key_pressed(Key::Enter)) {
+                        self.confirm_delete = false;
+                        self.delete_current(ctx);
+                    }
+                    if ui.button("Cancel").clicked() || ctx.input(|i| i.key_pressed(Key::Escape)) {
+                        self.confirm_delete = false;
+                    }
+                });
+            });
+        }
+        if let Some(mut text) = self.rename.take() {
+            let mut keep = true;
+            egui::Window::new("Rename").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(320.0));
+                r.request_focus();
+                ui.horizontal(|ui| {
+                    if ui.button("Rename").clicked() || ctx.input(|i| i.key_pressed(Key::Enter)) {
+                        self.rename_current(text.trim());
+                        keep = false;
+                    }
+                    if ui.button("Cancel").clicked() || ctx.input(|i| i.key_pressed(Key::Escape)) {
+                        keep = false;
+                    }
+                });
+            });
+            if keep {
+                self.rename = Some(text);
+            }
+        }
+    }
+
     fn handle_keys(&mut self, ctx: &egui::Context) {
+        if self.confirm_delete || self.rename.is_some() {
+            return; // a dialog has the keyboard
+        }
         let m = ctx.input(|i| i.modifiers);
         let k = |key: Key| ctx.input(|i| i.key_pressed(key));
         if k(Key::ArrowRight) || k(Key::PageDown) {
@@ -394,6 +540,15 @@ impl Viewer {
         if k(Key::F11) || (k(Key::Escape) && self.fullscreen) {
             self.set_fullscreen(ctx, !self.fullscreen);
         }
+        if k(Key::Delete) {
+            self.confirm_delete = self.current().is_some();
+        }
+        if k(Key::F2) {
+            self.rename = self.current().map(|p| name(&p));
+        }
+        if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy))) {
+            self.copy_image(ctx);
+        }
         if k(Key::O) && m.ctrl {
             self.open_dialog(ctx);
         }
@@ -429,6 +584,8 @@ impl Viewer {
                     if ui.add(egui::Button::new("Open...").shortcut_text("Ctrl+O")).clicked() {
                         *want_open = true;
                     }
+                    ui.separator();
+                    self.file_actions(ui);
                     ui.separator();
                     if ui.checkbox(&mut self.cfg.check_updates, "Check for updates").changed() {
                         if self.cfg.check_updates {
@@ -563,6 +720,7 @@ impl Viewer {
             let r = Rect::from_center_size(rect.center() + self.pan, disp);
             let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
             ui.painter().image(tex.id(), r, uv, Color32::WHITE);
+            resp.context_menu(|ui| self.file_actions(ui));
         });
     }
 }
@@ -602,6 +760,7 @@ impl eframe::App for Viewer {
             self.status_bar(ctx);
         }
         self.canvas(ctx, &mut want_open);
+        self.dialogs(ctx);
         if want_open {
             self.open_dialog(ctx);
         }
