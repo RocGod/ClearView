@@ -11,8 +11,8 @@ mod update;
 use eframe::egui::{self, Color32, ColorImage, Key, Rect, Sense, TextureHandle, TextureOptions, Vec2, ViewportCommand, WindowLevel};
 use files::{is_image, name, natural_cmp, scan, shuffle, EXTS};
 use loader::Decoded;
-use settings::{Fit, Settings, SortBy};
-use std::collections::HashSet;
+use settings::{Fit, Settings, SortBy, Theme};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
@@ -23,10 +23,10 @@ const MEDIUM_JUMP: f32 = 1000.0;
 const LONG_JUMP: f32 = 2000.0;
 const SLIDE_SECS: f32 = 3.0; // slideshow rate: 3 seconds (dialog 0x1400068d0, unit index 1 = seconds)
 const SHOT_FRAMES: u32 = 120;
-const CANVAS: Color32 = Color32::from_rgb(20, 22, 27);
-const PANEL: Color32 = Color32::from_rgb(31, 34, 42);
+const STRIP_H: f32 = 84.0; // thumbnail strip height
+const THUMB: f32 = 72.0; // thumbnail box
+const ITEM_W: f32 = 80.0; // thumbnail slot width
 const ACCENT: Color32 = Color32::from_rgb(96, 142, 255);
-const MUTED: Color32 = Color32::from_rgb(140, 146, 160);
 const ERROR: Color32 = Color32::from_rgb(255, 120, 120);
 
 struct Viewer {
@@ -58,6 +58,12 @@ struct Viewer {
     install_rx: Option<mpsc::Receiver<Result<PathBuf, String>>>, // installer download in progress
     confirm_delete: bool,
     rename: Option<String>, // new name being typed
+    // Thumbnail strip: textures made on demand, decoded on background threads.
+    thumbs: HashMap<PathBuf, TextureHandle>,
+    thumb_pending: HashSet<PathBuf>,
+    thumb_tx: mpsc::Sender<(PathBuf, Option<ColorImage>)>,
+    thumb_rx: mpsc::Receiver<(PathBuf, Option<ColorImage>)>,
+    strip_index: usize, // image the strip last scrolled to
 }
 
 fn save_png(img: &ColorImage, path: &Path) -> Result<(), String> {
@@ -81,11 +87,26 @@ fn install_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
-fn bar_frame() -> egui::Frame {
-    egui::Frame::default().fill(PANEL).inner_margin(egui::Margin::symmetric(10, 8))
+// (canvas, panel, muted text) for the active theme.
+fn pal(ctx: &egui::Context) -> (Color32, Color32, Color32) {
+    if ctx.style().visuals.dark_mode {
+        (Color32::from_rgb(20, 22, 27), Color32::from_rgb(31, 34, 42), Color32::from_rgb(140, 146, 160))
+    } else {
+        (Color32::from_rgb(226, 229, 235), Color32::from_rgb(244, 245, 248), Color32::from_rgb(96, 102, 116))
+    }
+}
+
+fn bar_frame(ctx: &egui::Context) -> egui::Frame {
+    egui::Frame::default().fill(pal(ctx).1).inner_margin(egui::Margin::symmetric(10, 6))
+}
+
+fn tool(ui: &mut egui::Ui, icon: &str, tip: &str) -> bool {
+    let b = egui::Button::new(egui::RichText::new(icon).size(16.0)).frame(false).min_size(Vec2::new(30.0, 26.0));
+    ui.add(b).on_hover_text(tip).clicked()
 }
 
 fn welcome(ui: &mut egui::Ui) -> bool {
+    let muted = pal(ui.ctx()).2;
     let mut open = false;
     ui.vertical_centered(|ui| {
         ui.add_space(ui.available_height() * 0.3);
@@ -94,7 +115,7 @@ fn welcome(ui: &mut egui::Ui) -> bool {
         ui.add_space(12.0);
         open = ui.add(egui::Button::new("Open image").fill(ACCENT)).clicked();
         ui.add_space(18.0);
-        ui.colored_label(MUTED, "Left/Right browse   +/- zoom   F fit   R rotate   Space slideshow   F11 full screen");
+        ui.colored_label(muted, "Left/Right browse   +/- zoom   F fit   R rotate   Space slideshow   F11 full screen");
     });
     open
 }
@@ -102,6 +123,7 @@ fn welcome(ui: &mut egui::Ui) -> bool {
 impl Viewer {
     fn new(cfg: Settings, shot: Option<PathBuf>) -> Self {
         let (tx, rx) = mpsc::channel();
+        let (thumb_tx, thumb_rx) = mpsc::channel();
         Viewer {
             files: vec![],
             index: 0,
@@ -129,6 +151,11 @@ impl Viewer {
             install_rx: None,
             confirm_delete: false,
             rename: None,
+            thumbs: HashMap::new(),
+            thumb_pending: HashSet::new(),
+            thumb_tx,
+            thumb_rx,
+            strip_index: usize::MAX,
         }
     }
 
@@ -239,6 +266,79 @@ impl Viewer {
         if self.cfg.fit == Fit::Manual {
             self.cfg.fit = Fit::Fit; // every new image opens fully visible
         }
+    }
+
+    fn poll_thumbs(&mut self, ctx: &egui::Context) {
+        while let Ok((path, img)) = self.thumb_rx.try_recv() {
+            self.thumb_pending.remove(&path);
+            if let Some(img) = img {
+                self.thumbs.insert(path, ctx.load_texture("thumb", img, TextureOptions::LINEAR));
+            }
+        }
+        if self.thumbs.len() > 600 {
+            self.thumbs.clear(); // ponytail: crude cap on memory; the visible ones are rebuilt next frame
+        }
+    }
+
+    fn request_thumb(&mut self, ctx: &egui::Context, path: &Path) {
+        if self.thumb_pending.len() >= 6 || !self.thumb_pending.insert(path.to_path_buf()) {
+            return;
+        }
+        let (tx, ctx, path) = (self.thumb_tx.clone(), ctx.clone(), path.to_path_buf());
+        std::thread::spawn(move || {
+            // ponytail: decodes the whole file; JPEG scaled decoding would be faster for huge photos.
+            let img = loader::decode(&path).ok().map(|d| {
+                let t = image::imageops::thumbnail(&d.frames[0].0, THUMB as u32 * 2, THUMB as u32 * 2);
+                ColorImage::from_rgba_unmultiplied([t.width() as usize, t.height() as usize], t.as_raw())
+            });
+            let _ = tx.send((path, img));
+            ctx.request_repaint();
+        });
+    }
+
+    fn strip(&mut self, ctx: &egui::Context) {
+        let (canvas, panel, _) = pal(ctx);
+        egui::TopBottomPanel::bottom("strip")
+            .exact_height(STRIP_H)
+            .frame(egui::Frame::default().fill(panel).inner_margin(egui::Margin::symmetric(6, 4)))
+            .show(ctx, |ui| {
+                let n = self.files.len();
+                let follow = self.strip_index != self.index;
+                egui::ScrollArea::horizontal().auto_shrink([false, false]).show_viewport(ui, |ui, vp| {
+                    ui.set_width(n as f32 * ITEM_W);
+                    let top = ui.min_rect().min;
+                    if follow {
+                        let r = Rect::from_min_size(top + Vec2::new(self.index as f32 * ITEM_W, 0.0), Vec2::new(ITEM_W, THUMB));
+                        ui.scroll_to_rect(r, Some(egui::Align::Center));
+                    }
+                    let first = (vp.min.x / ITEM_W).floor().max(0.0) as usize;
+                    let last = ((vp.max.x / ITEM_W).ceil() as usize + 1).min(n);
+                    for i in first..last {
+                        let slot = Rect::from_min_size(top + Vec2::new(i as f32 * ITEM_W, 0.0), Vec2::new(ITEM_W - 4.0, THUMB + 4.0));
+                        let path = self.files[i].clone();
+                        let resp = ui.interact(slot, ui.id().with(("thumb", i)), Sense::click());
+                        let current = i == self.index;
+                        ui.painter().rect_filled(slot, 4.0, if current { ACCENT.gamma_multiply(0.35) } else { canvas });
+                        match self.thumbs.get(&path) {
+                            Some(t) => {
+                                let s = t.size_vec2();
+                                let k = ((THUMB - 4.0) / s.x).min((THUMB - 4.0) / s.y);
+                                let r = Rect::from_center_size(slot.center(), s * k);
+                                ui.painter().image(t.id(), r, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                            }
+                            None => self.request_thumb(ctx, &path),
+                        }
+                        if current {
+                            ui.painter().rect_stroke(slot, 4.0, egui::Stroke::new(2.0_f32, ACCENT), egui::StrokeKind::Inside);
+                        }
+                        if resp.on_hover_text(name(&path)).clicked() && !current {
+                            self.index = i;
+                            self.goto(ctx);
+                        }
+                    }
+                });
+                self.strip_index = self.index;
+            });
     }
 
     /// Takes finished decodes from the background threads.
@@ -578,7 +678,7 @@ impl Viewer {
     }
 
     fn top_bar(&mut self, ctx: &egui::Context, want_open: &mut bool) {
-        egui::TopBottomPanel::top("top").frame(bar_frame()).show(ctx, |ui| {
+        egui::TopBottomPanel::top("top").frame(bar_frame(ctx)).show(ctx, |ui| {
             egui::menu::bar(ui, |ui| {
                 ui.menu_button("File", |ui| {
                     if ui.add(egui::Button::new("Open...").shortcut_text("Ctrl+O")).clicked() {
@@ -634,6 +734,13 @@ impl Viewer {
                     if ui.add(egui::Button::new("Full screen").shortcut_text("F11")).clicked() {
                         self.set_fullscreen(ctx, !self.fullscreen);
                     }
+                    ui.separator();
+                    ui.checkbox(&mut self.cfg.strip, "Thumbnail strip");
+                    ui.menu_button("Theme", |ui| {
+                        for (v, l) in [(Theme::System, "System"), (Theme::Dark, "Dark"), (Theme::Light, "Light")] {
+                            ui.selectable_value(&mut self.cfg.theme, v, l);
+                        }
+                    });
                 });
                 ui.menu_button("Sort", |ui| {
                     let mut resort = false;
@@ -654,28 +761,70 @@ impl Viewer {
                         self.slide_timer = 0.0;
                     }
                 });
+            });
+        });
+        egui::TopBottomPanel::top("tools").frame(bar_frame(ctx)).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                if tool(ui, "Open", "Open (Ctrl+O)") {
+                    *want_open = true;
+                }
                 ui.separator();
-                if ui.button("Prev").clicked() {
+                if tool(ui, "\u{25C0}", "Previous (Left)") {
                     self.step(ctx, -1);
                 }
-                if ui.button("Next").clicked() {
+                if tool(ui, "\u{25B6}", "Next (Right)") {
                     self.step(ctx, 1);
+                }
+                ui.separator();
+                if tool(ui, "\u{2796}", "Zoom out (-)") {
+                    self.zoom_by(0.8);
+                }
+                if tool(ui, "\u{2795}", "Zoom in (+)") {
+                    self.zoom_by(1.25);
+                }
+                if tool(ui, "1:1", "Actual size (0)") {
+                    self.set_zoom(1.0);
+                }
+                if tool(ui, "\u{2B1C}", "Fit window (F)") {
+                    self.cfg.fit = Fit::Fit;
+                }
+                ui.separator();
+                if tool(ui, "\u{21BA}", "Rotate left (Shift+R)") {
+                    self.rotate(false);
+                }
+                if tool(ui, "\u{21BB}", "Rotate right (R)") {
+                    self.rotate(true);
+                }
+                if tool(ui, "Copy", "Copy image (Ctrl+C)") {
+                    self.copy_image(ctx);
+                }
+                if tool(ui, "\u{1F5D1}", "Delete (Del)") {
+                    self.confirm_delete = self.current().is_some();
+                }
+                ui.separator();
+                if tool(ui, if self.slideshow { "\u{23F8}" } else { "\u{23F5}" }, "Slideshow (Space)") {
+                    self.slideshow = !self.slideshow;
+                    self.slide_timer = 0.0;
+                }
+                if tool(ui, "\u{26F6}", "Full screen (F11)") {
+                    self.set_fullscreen(ctx, !self.fullscreen);
                 }
             });
         });
     }
 
     fn status_bar(&mut self, ctx: &egui::Context) {
-        egui::TopBottomPanel::bottom("bottom").frame(bar_frame()).show(ctx, |ui| {
+        egui::TopBottomPanel::bottom("bottom").frame(bar_frame(ctx)).show(ctx, |ui| {
+            let muted = pal(ctx).2;
             ui.horizontal(|ui| {
                 let title = self.files.get(self.index).map(|p| name(p)).unwrap_or_else(|| "No image open".into());
                 ui.strong(title.as_str());
                 if !self.files.is_empty() {
-                    ui.colored_label(MUTED, format!("{} of {}", self.index + 1, self.files.len()));
+                    ui.colored_label(muted, format!("{} of {}", self.index + 1, self.files.len()));
                 }
                 if let Some(s) = self.image_size() {
-                    ui.colored_label(MUTED, format!("{} x {} px", s.x, s.y));
-                    ui.colored_label(MUTED, format!("{:.0}%", self.zoom * 100.0));
+                    ui.colored_label(muted, format!("{} x {} px", s.x, s.y));
+                    ui.colored_label(muted, format!("{:.0}%", self.zoom * 100.0));
                 }
                 if self.install_rx.is_some() {
                     ui.colored_label(ACCENT, "Downloading update...");
@@ -693,7 +842,7 @@ impl Viewer {
     }
 
     fn canvas(&mut self, ctx: &egui::Context, want_open: &mut bool) {
-        let bg = if self.fullscreen { Color32::BLACK } else { CANVAS };
+        let bg = if self.fullscreen { Color32::BLACK } else { pal(ctx).0 };
         egui::CentralPanel::default().frame(egui::Frame::default().fill(bg)).show(ctx, |ui| {
             let rect = ui.max_rect();
             // interact() does not move the layout cursor, so the welcome text below stays visible.
@@ -745,7 +894,13 @@ impl eframe::App for Viewer {
             self.open_paths(ctx, dropped);
         }
         self.poll_loader();
+        self.poll_thumbs(ctx);
         self.animate(ctx);
+        ctx.set_theme(match self.cfg.theme {
+            Theme::System => egui::ThemePreference::System,
+            Theme::Dark => egui::ThemePreference::Dark,
+            Theme::Light => egui::ThemePreference::Light,
+        });
         if self.slideshow && !self.files.is_empty() {
             self.slide_timer += ctx.input(|i| i.unstable_dt);
             if self.slide_timer >= SLIDE_SECS {
@@ -758,6 +913,9 @@ impl eframe::App for Viewer {
         if !self.fullscreen {
             self.top_bar(ctx, &mut want_open);
             self.status_bar(ctx);
+            if self.cfg.strip && self.files.len() > 1 {
+                self.strip(ctx);
+            }
         }
         self.canvas(ctx, &mut want_open);
         self.dialogs(ctx);
@@ -772,12 +930,15 @@ impl eframe::App for Viewer {
     }
 }
 
-fn theme() -> egui::Visuals {
-    let mut v = egui::Visuals::dark();
-    v.panel_fill = PANEL;
-    v.selection.bg_fill = ACCENT;
-    v.hyperlink_color = ACCENT;
-    v
+fn style(ctx: &egui::Context) {
+    for (theme, mut v) in [(egui::Theme::Dark, egui::Visuals::dark()), (egui::Theme::Light, egui::Visuals::light())] {
+        v.selection.bg_fill = ACCENT;
+        v.hyperlink_color = ACCENT;
+        if theme == egui::Theme::Dark {
+            v.panel_fill = Color32::from_rgb(31, 34, 42);
+        }
+        ctx.set_visuals_of(theme, v);
+    }
 }
 
 fn main() -> eframe::Result {
@@ -805,7 +966,7 @@ fn main() -> eframe::Result {
         "Clear View",
         options,
         Box::new(move |cc| {
-            cc.egui_ctx.set_visuals(theme());
+            style(&cc.egui_ctx);
             install_fonts(&cc.egui_ctx);
             let mut app = Viewer::new(Settings::load(), shot);
             if app.cfg.check_updates && app.shot.is_none() {

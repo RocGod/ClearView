@@ -39,8 +39,28 @@ impl SortBy {
     }
 }
 
+#[derive(Default, PartialEq, Clone, Copy)]
+pub enum Theme {
+    #[default]
+    System,
+    Dark,
+    Light,
+}
+
+impl Theme {
+    fn from(n: u8) -> Self {
+        match n {
+            1 => Theme::Dark,
+            2 => Theme::Light,
+            _ => Theme::System,
+        }
+    }
+}
+
 #[derive(Clone, PartialEq)]
 pub struct Settings {
+    pub theme: Theme,
+    pub strip: bool, // thumbnail strip visible
     pub check_updates: bool,
     pub fit: Fit,
     pub sort: SortBy,
@@ -50,7 +70,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { check_updates: true, fit: Fit::Fit, sort: SortBy::Name, descending: false, shuffle: false }
+        Settings { theme: Theme::System, strip: true, check_updates: true, fit: Fit::Fit, sort: SortBy::Name, descending: false, shuffle: false }
     }
 }
 
@@ -71,6 +91,8 @@ impl Settings {
                 "sort" => s.sort = SortBy::from(n),
                 "descending" => s.descending = v == "1",
                 "shuffle" => s.shuffle = v == "1",
+                "theme" => s.theme = Theme::from(n),
+                "strip" => s.strip = v != "0",
                 _ => {}
             }
         }
@@ -81,8 +103,8 @@ impl Settings {
         // Manual zoom is per image, so it is saved as "fit window".
         let fit = if self.fit == Fit::Manual { Fit::Fit } else { self.fit };
         format!(
-            "check_updates={}\nfit={}\nsort={}\ndescending={}\nshuffle={}\n",
-            self.check_updates as u8, fit as u8, self.sort as u8, self.descending as u8, self.shuffle as u8
+            "check_updates={}\nfit={}\nsort={}\ndescending={}\nshuffle={}\ntheme={}\nstrip={}\n",
+            self.check_updates as u8, fit as u8, self.sort as u8, self.descending as u8, self.shuffle as u8, self.theme as u8, self.strip as u8
         )
     }
 
@@ -110,7 +132,7 @@ mod tests {
 
     #[test]
     fn roundtrip() {
-        let s = Settings { check_updates: false, fit: Fit::BestFit, sort: SortBy::Created, descending: true, shuffle: true };
+        let s = Settings { theme: Theme::Light, strip: false, check_updates: false, fit: Fit::BestFit, sort: SortBy::Created, descending: true, shuffle: true };
         assert!(Settings::parse(&s.text()) == s);
         assert!(Settings::parse("garbage\nfit=9") == Settings::default());
     }
