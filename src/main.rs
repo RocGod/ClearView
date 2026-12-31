@@ -973,7 +973,7 @@ impl Viewer {
         });
         egui::TopBottomPanel::top("tools").frame(bar_frame(ctx)).show(ctx, |ui| {
             ui.horizontal(|ui| {
-                if tool(ui, tr("Open"), tr("Open (Ctrl+O)")) {
+                if tool(ui, "\u{23CF}", tr("Open (Ctrl+O)")) {
                     *want_open = true;
                 }
                 ui.separator();
@@ -1003,7 +1003,7 @@ impl Viewer {
                 if tool(ui, "\u{21BB}", tr("Rotate right (R)")) {
                     self.rotate(true);
                 }
-                if tool(ui, tr("Copy"), tr("Copy image (Ctrl+C)")) {
+                if tool(ui, "\u{1F5D0}", tr("Copy image (Ctrl+C)")) {
                     self.copy_image(ctx);
                 }
                 if tool(ui, "\u{1F5D1}", tr("Delete (Del)")) {

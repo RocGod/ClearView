@@ -6,7 +6,8 @@ A simple, good-looking, lightweight image viewer for Windows 10 and 11, written 
 
 **[Website](https://rocgod.github.io/ClearView/)** · **[Download the installer](https://github.com/RocGod/ClearView/releases/latest/download/ClearView-Setup.exe)** · **[Portable zip](https://github.com/RocGod/ClearView/releases/latest/download/ClearView-windows.zip)**
 
-<p align="center"><img src="docs/screenshot.png" width="720" alt="Clear View image viewer for Windows showing a photo"></p>
+<p align="center"><img src="docs/screenshot.png" width="720" alt="Clear View image viewer for Windows: dark theme with toolbar and thumbnail strip"></p>
+<p align="center"><img src="docs/screenshot-light.png" width="720" alt="Clear View in the light theme with the info panel open"></p>
 
 ## Download
 

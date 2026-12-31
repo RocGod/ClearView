@@ -19,8 +19,12 @@ SolidCompression=yes
 ArchitecturesInstallIn64BitMode=x64compatible
 WizardStyle=modern
 
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+Name: "chinesesimplified"; MessagesFile: "installer\ChineseSimplified.isl"
+
 [Tasks]
-Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 
 [Files]
 Source: "ClearView.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -30,7 +34,7 @@ Name: "{autoprograms}\Clear View"; Filename: "{app}\ClearView.exe"
 Name: "{autodesktop}\Clear View"; Filename: "{app}\ClearView.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\ClearView.exe"; Description: "Launch Clear View"; Flags: nowait postinstall
+Filename: "{app}\ClearView.exe"; Description: "{cm:LaunchProgram,Clear View}"; Flags: nowait postinstall
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}"
