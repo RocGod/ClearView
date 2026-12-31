@@ -31,7 +31,10 @@ Windows may show a SmartScreen warning because the exe is unsigned. Choose **Mor
 - Natural sort order (`img2` before `img10`) and a Date created sort; your fit and sort choices are remembered
 - Chinese, Japanese and Korean file names display correctly
 - **Set as default** (File menu): registers Clear View for all supported image types and opens Windows Settings → Default apps, where you pick it (Windows doesn't let an app set itself as default)
-- Menu bar (File, Image, View, Sort, Slideshow) and a dark UI
+- Classic layout: menu bar, icon toolbar, thumbnail strip and status bar
+- Dark, light or system theme; choice of canvas colour (theme, black, grey, white)
+- Info panel (`I`): file details and camera EXIF data
+- Mouse: double-click for full screen, middle-click to switch fit / 100%, side buttons to browse; the cursor hides in full screen
 - Checks GitHub for new releases at startup and installs them with one click (File → Check for updates turns it off)
 
 ## Keyboard shortcuts
@@ -46,6 +49,7 @@ Windows may show a SmartScreen warning because the exe is unsigned. Choose **Mor
 | `0` | Actual size (100%) |
 | `F` | Cycle fit mode |
 | `R` / `Shift+R` | Rotate right / left |
+| `I` | Show / hide the info panel |
 | `Ctrl+C` | Copy image |
 | `F2` / `Del` | Rename / delete to Recycle Bin |
 | `Space` | Start / pause slideshow |
@@ -72,7 +76,7 @@ To build the installer yourself, install [Inno Setup 6](https://jrsoftware.org/i
 Push a version tag:
 
 ```
-git tag v0.2.0
+git tag v0.3.0
 git push origin v0.2.0
 ```
 

@@ -1,9 +1,8 @@
 ## What's new
 
-- **Faster browsing:** images load in the background and the next and previous ones are preloaded.
-- **Animated GIF and WebP** now play, and photos with EXIF rotation open the right way up.
-- **File actions** in the File menu and a right-click menu: copy image / path / name, rename (`F2`), delete to the Recycle Bin (`Del`, with confirmation), show in folder, properties, print and set as wallpaper.
-- Natural sort order (`img2` before `img10`) and a new Date created sort. Fit, sort and update-check choices are now remembered between runs.
-- Drop several files or a folder to open them together; the open dialog accepts multiple files.
-- Chinese, Japanese and Korean file names now display correctly.
-- Code reorganised into modules (no behaviour change).
+- **New layout:** a menu bar, an icon toolbar with tooltips, a thumbnail strip along the bottom (click to jump) and a status bar.
+- **Dark and light themes** (View → Theme: System, Dark or Light), plus a canvas colour choice: theme, black, grey or white.
+- **Info panel** (`I`): file name, folder, size, date and dimensions, and camera, lens, exposure, aperture, ISO and focal length from EXIF. Dates are shown in UTC.
+- **Mouse:** double-click toggles full screen, middle-click switches between fit and 100%, and the side buttons go back and forward.
+- The cursor hides after 2 seconds in full screen.
+- Theme, thumbnail strip, info panel and background choices are remembered.
