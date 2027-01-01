@@ -67,6 +67,7 @@ pub struct Settings {
     pub slide_secs: u8,
     pub slide_loop: bool,
     pub check_updates: bool,
+    pub auto_update: bool, // install new versions without asking
     pub fit: Fit,
     pub sort: SortBy,
     pub descending: bool,
@@ -75,7 +76,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { theme: Theme::System, strip: true, info: false, bg: 0, lang: 0, slide_secs: 3, slide_loop: true, check_updates: true, fit: Fit::Fit, sort: SortBy::Name, descending: false, shuffle: false }
+        Settings { theme: Theme::System, strip: true, info: false, bg: 0, lang: 0, slide_secs: 3, slide_loop: true, check_updates: true, auto_update: true, fit: Fit::Fit, sort: SortBy::Name, descending: false, shuffle: false }
     }
 }
 
@@ -92,6 +93,7 @@ impl Settings {
             let n = v.parse::<u8>().unwrap_or(0);
             match k {
                 "check_updates" => s.check_updates = v != "0",
+                "auto_update" => s.auto_update = v != "0",
                 "fit" => s.fit = Fit::from(n),
                 "sort" => s.sort = SortBy::from(n),
                 "descending" => s.descending = v == "1",
@@ -113,8 +115,8 @@ impl Settings {
         // Manual zoom is per image, so it is saved as "fit window".
         let fit = if self.fit == Fit::Manual { Fit::Fit } else { self.fit };
         format!(
-            "check_updates={}\nfit={}\nsort={}\ndescending={}\nshuffle={}\ntheme={}\nstrip={}\ninfo={}\nbg={}\nlang={}\nslide_secs={}\nslide_loop={}\n",
-            self.check_updates as u8, fit as u8, self.sort as u8, self.descending as u8, self.shuffle as u8, self.theme as u8, self.strip as u8, self.info as u8, self.bg, self.lang, self.slide_secs, self.slide_loop as u8
+            "check_updates={}\nauto_update={}\nfit={}\nsort={}\ndescending={}\nshuffle={}\ntheme={}\nstrip={}\ninfo={}\nbg={}\nlang={}\nslide_secs={}\nslide_loop={}\n",
+            self.check_updates as u8, self.auto_update as u8, fit as u8, self.sort as u8, self.descending as u8, self.shuffle as u8, self.theme as u8, self.strip as u8, self.info as u8, self.bg, self.lang, self.slide_secs, self.slide_loop as u8
         )
     }
 
@@ -142,7 +144,7 @@ mod tests {
 
     #[test]
     fn roundtrip() {
-        let s = Settings { theme: Theme::Light, strip: false, info: true, bg: 2, lang: 2, slide_secs: 10, slide_loop: false, check_updates: false, fit: Fit::BestFit, sort: SortBy::Created, descending: true, shuffle: true };
+        let s = Settings { theme: Theme::Light, strip: false, info: true, bg: 2, lang: 2, slide_secs: 10, slide_loop: false, check_updates: false, auto_update: false, fit: Fit::BestFit, sort: SortBy::Created, descending: true, shuffle: true };
         assert!(Settings::parse(&s.text()) == s);
         assert!(Settings::parse("garbage\nfit=9") == Settings::default());
     }

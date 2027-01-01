@@ -56,9 +56,11 @@ struct Viewer {
     frames: u32,
     cfg: Settings,
     saved: String, // settings text last written to disk
-    update_rx: Option<mpsc::Receiver<String>>,
+    update_rx: Option<mpsc::Receiver<Result<Option<String>, String>>>,
     update: Option<String>, // newer release tag, once found
-    install_rx: Option<mpsc::Receiver<Result<PathBuf, String>>>, // installer download in progress
+    install_rx: Option<mpsc::Receiver<Result<PathBuf, String>>>, // new exe download in progress
+    update_prompt: bool, // ask the user whether to update
+    manual_check: bool,  // the check was started from the menu, so report "up to date"
     confirm_delete: bool,
     rename: Option<String>, // new name being typed
     // Thumbnail strip: textures made on demand, decoded on background threads.
@@ -185,6 +187,8 @@ impl Viewer {
             update_rx: None,
             update: None,
             install_rx: None,
+            update_prompt: false,
+            manual_check: false,
             confirm_delete: false,
             rename: None,
             thumbs: HashMap::new(),
@@ -243,6 +247,63 @@ impl Viewer {
         self.sort_files();
         self.index = self.files.iter().position(|f| *f == path).unwrap_or(0);
         self.goto(ctx);
+    }
+
+    fn begin_update(&mut self, ctx: &egui::Context) {
+        if let (Some(t), None) = (self.update.clone(), &self.install_rx) {
+            self.status.clear();
+            self.update_prompt = false;
+            self.install_rx = Some(update::spawn_download(ctx.clone(), t));
+        }
+    }
+
+    /// Handles finished checks and downloads: prompt or update on its own, then swap the exe and restart.
+    fn poll_update(&mut self, ctx: &egui::Context) {
+        if let Some(r) = self.update_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.update_rx = None;
+            let manual = std::mem::take(&mut self.manual_check);
+            match r {
+                Ok(Some(tag)) => {
+                    self.update = Some(tag);
+                    if self.cfg.auto_update {
+                        self.begin_update(ctx);
+                    } else {
+                        self.update_prompt = true; // let the user decide
+                    }
+                }
+                Ok(None) if manual => self.status = tr("You are up to date").to_string(),
+                Err(e) if manual => self.status = tr(&e).to_string(),
+                _ => {}
+            }
+        }
+        if let Some(r) = self.install_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.install_rx = None;
+            let swapped = r.and_then(|new| {
+                let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+                update::swap(&exe, &new)?;
+                std::process::Command::new(&exe).spawn().map_err(|e| e.to_string())
+            });
+            match swapped {
+                Ok(_) => ctx.send_viewport_cmd(ViewportCommand::Close), // the new version is already starting
+                Err(e) => self.status = tr(&e).to_string(),
+            }
+        }
+    }
+
+    fn update_dialog(&mut self, ctx: &egui::Context) {
+        let Some(tag) = self.update.clone().filter(|_| self.update_prompt) else { return };
+        egui::Window::new(tr("Update available")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+            ui.label(format!("Clear View {tag}  ({} {})", tr("New version"), update::VERSION));
+            ui.label(tr("Update now?"));
+            ui.horizontal(|ui| {
+                if ui.add(egui::Button::new(tr("Update now")).fill(ACCENT)).clicked() {
+                    self.begin_update(ctx);
+                }
+                if ui.button(tr("Later")).clicked() {
+                    self.update_prompt = false; // the status bar keeps an Install update button
+                }
+            });
+        });
     }
 
     fn start_update_check(&mut self, ctx: &egui::Context) {
@@ -860,10 +921,14 @@ impl Viewer {
                     ui.separator();
                     self.file_actions(ui);
                     ui.separator();
-                    if ui.checkbox(&mut self.cfg.check_updates, tr("Check for updates")).changed() {
-                        if self.cfg.check_updates {
-                            self.start_update_check(ctx);
-                        }
+                    if ui.checkbox(&mut self.cfg.check_updates, tr("Check for updates")).changed() && self.cfg.check_updates {
+                        self.start_update_check(ctx);
+                    }
+                    ui.add_enabled(self.cfg.check_updates, egui::Checkbox::new(&mut self.cfg.auto_update, tr("Update automatically")));
+                    if ui.button(tr("Check for updates now")).clicked() {
+                        self.manual_check = true;
+                        self.start_update_check(ctx);
+                        ui.close_menu();
                     }
                     #[cfg(windows)]
                     if ui.button(tr("Set as default image viewer")).clicked() {
@@ -1041,8 +1106,7 @@ impl Viewer {
                     ui.colored_label(ACCENT, tr("Downloading update..."));
                 } else if let Some(t) = self.update.clone() {
                     if ui.add(egui::Button::new(format!("{} {t}", tr("Install update"))).fill(ACCENT)).clicked() {
-                        self.status.clear();
-                        self.install_rx = Some(update::spawn_download(ctx.clone(), t));
+                        self.begin_update(ctx);
                     }
                 }
                 if !self.status.is_empty() {
@@ -1126,17 +1190,7 @@ impl eframe::App for Viewer {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.screenshot_step(ctx);
         self.handle_keys(ctx);
-        if let Some(r) = self.install_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            self.install_rx = None;
-            // The silent per-user installer replaces the files and relaunches the app, so quit once it starts.
-            match r.and_then(|p| std::process::Command::new(p).args(["/SILENT", "/CLOSEAPPLICATIONS"]).spawn().map_err(|_| tr("Could not start the installer").to_string())) {
-                Ok(_) => ctx.send_viewport_cmd(ViewportCommand::Close),
-                Err(e) => self.status = e,
-            }
-        }
-        if let Some(t) = self.update_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            self.update = Some(t);
-        }
+        self.poll_update(ctx);
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
         if !dropped.is_empty() {
             self.open_paths(ctx, dropped);
@@ -1195,6 +1249,7 @@ impl eframe::App for Viewer {
         }
         self.canvas(ctx, &mut want_open);
         self.dialogs(ctx);
+        self.update_dialog(ctx);
         if want_open {
             self.open_dialog(ctx);
         }
@@ -1258,6 +1313,7 @@ fn main() -> eframe::Result {
         "Clear View",
         options,
         Box::new(move |cc| {
+            update::cleanup(); // leftovers of a finished update
             style(&cc.egui_ctx);
             install_fonts(&cc.egui_ctx);
             let mut app = Viewer::new(cfg, shot);

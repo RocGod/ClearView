@@ -38,7 +38,7 @@ Windows may show a SmartScreen warning because the exe is unsigned. Choose **Mor
 - Dark, light or system theme; choice of canvas colour (theme, black, grey, white)
 - Info panel (`I`): file details and camera EXIF data
 - Mouse: double-click for full screen, middle-click to switch fit / 100%, side buttons to browse; the cursor hides in full screen
-- Checks GitHub for new releases at startup and installs them with one click (File → Check for updates turns it off)
+- Updates itself: checks GitHub for new releases at startup and, by default, downloads the new `ClearView.exe` and restarts into it. Untick **File → Update automatically** to be asked first (Update now / Later), or untick **Check for updates** to turn the check off. **Check for updates now** runs it on demand
 
 ## Command line
 
