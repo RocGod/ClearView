@@ -29,10 +29,19 @@ const SHOT_FRAMES: u32 = 120;
 const STRIP_H: f32 = 84.0; // thumbnail strip height
 const THUMB: f32 = 72.0; // thumbnail box
 const ITEM_W: f32 = 80.0; // thumbnail slot width
-// Aurora theme: violet accent, with pink and teal used for gradients.
-const ACCENT: Color32 = Color32::from_rgb(140, 102, 255);
-const PINK: Color32 = Color32::from_rgb(255, 110, 199);
-const TEAL: Color32 = Color32::from_rgb(62, 224, 208);
+// Aurora theme: the accent colour is a saved choice among these presets.
+const ACCENTS: [(&str, Color32); 5] = [
+    ("Violet", Color32::from_rgb(140, 102, 255)),
+    ("Pink", Color32::from_rgb(255, 110, 199)),
+    ("Teal", Color32::from_rgb(40, 200, 185)),
+    ("Blue", Color32::from_rgb(80, 140, 255)),
+    ("Orange", Color32::from_rgb(255, 150, 60)),
+];
+static ACCENT_IDX: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+fn accent() -> Color32 {
+    ACCENTS[ACCENT_IDX.load(std::sync::atomic::Ordering::Relaxed) as usize % ACCENTS.len()].1
+}
 const ERROR: Color32 = Color32::from_rgb(255, 120, 120);
 
 struct Viewer {
@@ -165,7 +174,7 @@ fn welcome(ui: &mut egui::Ui) -> bool {
         ui.heading("Clear View");
         ui.label(tr("Drop an image here, or open one to start."));
         ui.add_space(12.0);
-        open = ui.add(egui::Button::new(tr("Open image")).fill(ACCENT)).clicked();
+        open = ui.add(egui::Button::new(tr("Open image")).fill(accent())).clicked();
         ui.add_space(18.0);
         ui.colored_label(muted, tr("Left/Right browse   +/- zoom   F fit   R rotate   Space slideshow   F11 full screen"));
     });
@@ -310,7 +319,7 @@ impl Viewer {
             ui.label(format!("Clear View {tag}  ({} {})", tr("New version"), update::VERSION));
             ui.label(tr("Update now?"));
             ui.horizontal(|ui| {
-                if ui.add(egui::Button::new(tr("Update now")).fill(ACCENT)).clicked() {
+                if ui.add(egui::Button::new(tr("Update now")).fill(accent())).clicked() {
                     self.begin_update(ctx);
                 }
                 if ui.button(tr("Later")).clicked() {
@@ -502,7 +511,7 @@ impl Viewer {
                         let path = self.files[i].clone();
                         let resp = ui.interact(slot, ui.id().with(("thumb", i)), Sense::click());
                         let current = i == self.index;
-                        ui.painter().rect_filled(slot, 8.0, if current { ACCENT.gamma_multiply(0.35) } else { canvas });
+                        ui.painter().rect_filled(slot, 12.0, if current { accent().gamma_multiply(0.35) } else { canvas });
                         match self.thumbs.get(&path) {
                             Some(t) => {
                                 let s = t.size_vec2();
@@ -513,7 +522,7 @@ impl Viewer {
                             None => self.request_thumb(ctx, &path),
                         }
                         if current {
-                            ui.painter().rect_stroke(slot, 8.0, egui::Stroke::new(2.0_f32, ACCENT), egui::StrokeKind::Inside);
+                            ui.painter().rect_stroke(slot, 12.0, egui::Stroke::new(2.0_f32, accent()), egui::StrokeKind::Inside);
                         }
                         if resp.on_hover_text(name(&path)).clicked() && !current {
                             self.index = i;
@@ -1015,6 +1024,11 @@ impl Viewer {
                             ui.selectable_value(&mut self.cfg.bg, v, l);
                         }
                     });
+                    ui.menu_button(tr("Accent colour"), |ui| {
+                        for (i, (n, c)) in ACCENTS.iter().enumerate() {
+                            ui.selectable_value(&mut self.cfg.accent, i as u8, egui::RichText::new(tr(n)).color(*c));
+                        }
+                    });
                     ui.menu_button(tr("Language"), |ui| {
                         for (v, l) in [(0, tr("Auto")), (1, "English"), (2, "简体中文")] {
                             ui.selectable_value(&mut self.cfg.lang, v, l);
@@ -1101,13 +1115,13 @@ impl Viewer {
                 // Theme toggle, at the right end: dark <-> light (System stays available in View -> Theme).
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let dark = ctx.style().visuals.dark_mode;
-                    if tool(ui, if dark { "\u{25D0}" } else { "\u{25D1}" }, tr("Switch theme")) {
+                    if tool(ui, "\u{25D1}", tr("Switch theme")) {
                         self.cfg.theme = if dark { Theme::Light } else { Theme::Dark };
                     }
                 });
             });
             let y = ui.min_rect().bottom() + 5.0;
-            gradient(ui.painter(), Rect::from_min_max(egui::pos2(top.x - 10.0, y - 2.0), egui::pos2(top.x + w + 10.0, y)), [PINK, TEAL, TEAL, PINK]);
+            gradient(ui.painter(), Rect::from_min_max(egui::pos2(top.x - 10.0, y - 2.0), egui::pos2(top.x + w + 10.0, y)), [accent(), accent().gamma_multiply(0.15), accent().gamma_multiply(0.15), accent()]);
         });
     }
 
@@ -1125,12 +1139,12 @@ impl Viewer {
                     ui.colored_label(muted, format!("{:.0}%", self.zoom * 100.0));
                 }
                 if self.cropping {
-                    ui.colored_label(ACCENT, tr("Drag to select the area, Enter to apply, Esc to cancel"));
+                    ui.colored_label(accent(), tr("Drag to select the area, Enter to apply, Esc to cancel"));
                 }
                 if self.install_rx.is_some() {
-                    ui.colored_label(ACCENT, tr("Downloading update..."));
+                    ui.colored_label(accent(), tr("Downloading update..."));
                 } else if let Some(t) = self.update.clone() {
-                    if ui.add(egui::Button::new(format!("{} {t}", tr("Install update"))).fill(ACCENT)).clicked() {
+                    if ui.add(egui::Button::new(format!("{} {t}", tr("Install update"))).fill(accent())).clicked() {
                         self.begin_update(ctx);
                     }
                 }
@@ -1162,7 +1176,9 @@ impl Viewer {
                 } else {
                     (Color32::from_rgb(255, 227, 245), Color32::from_rgb(230, 226, 255), Color32::from_rgb(216, 251, 245))
                 };
-                gradient(ui.painter(), rect, [a, b, c, b]);
+                let flat = pal(ctx).0;
+                let soft = |x: Color32| x.lerp_to_gamma(flat, 0.65); // ponytail: mostly flat, just a hint of colour
+                gradient(ui.painter(), rect, [soft(a), soft(b), soft(c), soft(b)]);
             }
             // interact() does not move the layout cursor, so the welcome text below stays visible.
             let resp = ui.interact(rect, ui.id().with("canvas"), Sense::click_and_drag());
@@ -1212,8 +1228,8 @@ impl Viewer {
                 }
                 if let Some((a, b)) = self.crop {
                     let s = Rect::from_two_pos(a, b);
-                    ui.painter().rect_filled(s, 0.0, ACCENT.gamma_multiply(0.15));
-                    ui.painter().rect_stroke(s, 0.0, egui::Stroke::new(2.0_f32, ACCENT), egui::StrokeKind::Middle);
+                    ui.painter().rect_filled(s, 0.0, accent().gamma_multiply(0.15));
+                    ui.painter().rect_stroke(s, 0.0, egui::Stroke::new(2.0_f32, accent()), egui::StrokeKind::Middle);
                 }
             }
             resp.context_menu(|ui| self.file_actions(ui));
@@ -1229,6 +1245,9 @@ impl eframe::App for Viewer {
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
         if !dropped.is_empty() {
             self.open_paths(ctx, dropped);
+        }
+        if ACCENT_IDX.swap(self.cfg.accent, std::sync::atomic::Ordering::Relaxed) != self.cfg.accent {
+            style(ctx); // rebuild the widget colours around the new accent
         }
         i18n::set_chinese(match self.cfg.lang {
             1 => false,
@@ -1298,20 +1317,20 @@ impl eframe::App for Viewer {
 
 fn style(ctx: &egui::Context) {
     for (theme, mut v) in [(egui::Theme::Dark, egui::Visuals::dark()), (egui::Theme::Light, egui::Visuals::light())] {
-        v.selection.bg_fill = ACCENT;
-        v.hyperlink_color = ACCENT;
+        v.selection.bg_fill = accent();
+        v.hyperlink_color = accent();
         let dark = theme == egui::Theme::Dark;
         v.panel_fill = if dark { Color32::from_rgb(28, 19, 52) } else { Color32::WHITE };
         v.window_fill = v.panel_fill;
-        v.window_corner_radius = egui::CornerRadius::same(16);
-        v.menu_corner_radius = egui::CornerRadius::same(12);
-        v.window_stroke = egui::Stroke::new(1.0_f32, ACCENT.gamma_multiply(0.5));
+        v.window_corner_radius = egui::CornerRadius::same(22);
+        v.menu_corner_radius = egui::CornerRadius::same(16);
+        v.window_stroke = egui::Stroke::new(1.0_f32, accent().gamma_multiply(0.5));
         for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
-            w.corner_radius = egui::CornerRadius::same(8);
+            w.corner_radius = egui::CornerRadius::same(12);
         }
-        v.widgets.hovered.bg_fill = ACCENT.gamma_multiply(if dark { 0.35 } else { 0.22 });
+        v.widgets.hovered.bg_fill = accent().gamma_multiply(if dark { 0.35 } else { 0.22 });
         v.widgets.hovered.weak_bg_fill = v.widgets.hovered.bg_fill;
-        v.widgets.active.bg_fill = ACCENT.gamma_multiply(0.6);
+        v.widgets.active.bg_fill = accent().gamma_multiply(0.6);
         v.widgets.active.weak_bg_fill = v.widgets.active.bg_fill;
         if dark {
             v.override_text_color = Some(Color32::from_rgb(246, 237, 255));
@@ -1364,6 +1383,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             update::cleanup(); // leftovers of a finished update
+            ACCENT_IDX.store(cfg.accent, std::sync::atomic::Ordering::Relaxed);
             style(&cc.egui_ctx);
             install_fonts(&cc.egui_ctx);
             let mut app = Viewer::new(cfg, shot);
