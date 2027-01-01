@@ -35,7 +35,7 @@ Windows may show a SmartScreen warning because the exe is unsigned. Choose **Mor
 - Chinese, Japanese and Korean file names display correctly
 - **Set as default** (File menu): registers Clear View for all supported image types and opens Windows Settings → Default apps, where you pick it (Windows doesn't let an app set itself as default)
 - Classic layout: menu bar, icon toolbar, thumbnail strip and status bar
-- Dark, light or system theme; choice of canvas colour (theme, black, grey, white)
+- Aurora theme in dark or light (toggle button on the toolbar, or View → Theme for System), five accent colours (View → Accent colour) and a choice of canvas colour (theme, black, grey, white)
 - Info panel (`I`): file details and camera EXIF data
 - Mouse: double-click for full screen, middle-click to switch fit / 100%, side buttons to browse; the cursor hides in full screen
 - Updates itself: checks GitHub for new releases at startup and, by default, downloads the new `ClearView.exe` and restarts into it. Untick **File → Update automatically** to be asked first (Update now / Later), or untick **Check for updates** to turn the check off. **Check for updates now** runs it on demand
@@ -94,7 +94,7 @@ To build the installer yourself, install [Inno Setup 6](https://jrsoftware.org/i
 Push a version tag:
 
 ```
-git tag v0.4.0
+git tag v0.5.0
 git push origin v0.4.0
 ```
 
