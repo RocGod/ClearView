@@ -29,7 +29,10 @@ const SHOT_FRAMES: u32 = 120;
 const STRIP_H: f32 = 84.0; // thumbnail strip height
 const THUMB: f32 = 72.0; // thumbnail box
 const ITEM_W: f32 = 80.0; // thumbnail slot width
-const ACCENT: Color32 = Color32::from_rgb(96, 142, 255);
+// Aurora theme: violet accent, with pink and teal used for gradients.
+const ACCENT: Color32 = Color32::from_rgb(140, 102, 255);
+const PINK: Color32 = Color32::from_rgb(255, 110, 199);
+const TEAL: Color32 = Color32::from_rgb(62, 224, 208);
 const ERROR: Color32 = Color32::from_rgb(255, 120, 120);
 
 struct Viewer {
@@ -103,14 +106,25 @@ fn install_fonts(ctx: &egui::Context) {
 // (canvas, panel, muted text) for the active theme.
 fn pal(ctx: &egui::Context) -> (Color32, Color32, Color32) {
     if ctx.style().visuals.dark_mode {
-        (Color32::from_rgb(20, 22, 27), Color32::from_rgb(31, 34, 42), Color32::from_rgb(140, 146, 160))
+        (Color32::from_rgb(18, 13, 31), Color32::from_rgb(28, 19, 52), Color32::from_rgb(179, 163, 214))
     } else {
-        (Color32::from_rgb(226, 229, 235), Color32::from_rgb(244, 245, 248), Color32::from_rgb(96, 102, 116))
+        (Color32::from_rgb(255, 245, 251), Color32::from_rgb(255, 255, 255), Color32::from_rgb(138, 119, 181))
     }
 }
 
 fn bar_frame(ctx: &egui::Context) -> egui::Frame {
     egui::Frame::default().fill(pal(ctx).1).inner_margin(egui::Margin::symmetric(10, 6))
+}
+
+/// Fills `rect` with a four-corner gradient (top-left, top-right, bottom-right, bottom-left).
+fn gradient(p: &egui::Painter, rect: Rect, c: [Color32; 4]) {
+    let mut m = egui::Mesh::default();
+    for (pos, col) in [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()].into_iter().zip(c) {
+        m.colored_vertex(pos, col);
+    }
+    m.add_triangle(0, 1, 2);
+    m.add_triangle(0, 2, 3);
+    p.add(egui::Shape::mesh(m));
 }
 
 fn tool(ui: &mut egui::Ui, icon: &str, tip: &str) -> bool {
@@ -488,7 +502,7 @@ impl Viewer {
                         let path = self.files[i].clone();
                         let resp = ui.interact(slot, ui.id().with(("thumb", i)), Sense::click());
                         let current = i == self.index;
-                        ui.painter().rect_filled(slot, 4.0, if current { ACCENT.gamma_multiply(0.35) } else { canvas });
+                        ui.painter().rect_filled(slot, 8.0, if current { ACCENT.gamma_multiply(0.35) } else { canvas });
                         match self.thumbs.get(&path) {
                             Some(t) => {
                                 let s = t.size_vec2();
@@ -499,7 +513,7 @@ impl Viewer {
                             None => self.request_thumb(ctx, &path),
                         }
                         if current {
-                            ui.painter().rect_stroke(slot, 4.0, egui::Stroke::new(2.0_f32, ACCENT), egui::StrokeKind::Inside);
+                            ui.painter().rect_stroke(slot, 8.0, egui::Stroke::new(2.0_f32, ACCENT), egui::StrokeKind::Inside);
                         }
                         if resp.on_hover_text(name(&path)).clicked() && !current {
                             self.index = i;
@@ -1037,6 +1051,8 @@ impl Viewer {
             });
         });
         egui::TopBottomPanel::top("tools").frame(bar_frame(ctx)).show(ctx, |ui| {
+            let top = ui.max_rect().left_top();
+            let w = ui.max_rect().width();
             ui.horizontal(|ui| {
                 if tool(ui, "\u{23CF}", tr("Open (Ctrl+O)")) {
                     *want_open = true;
@@ -1082,7 +1098,16 @@ impl Viewer {
                 if tool(ui, "\u{26F6}", tr("Full screen (F11)")) {
                     self.set_fullscreen(ctx, !self.fullscreen);
                 }
+                // Theme toggle, at the right end: dark <-> light (System stays available in View -> Theme).
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let dark = ctx.style().visuals.dark_mode;
+                    if tool(ui, if dark { "\u{25D0}" } else { "\u{25D1}" }, tr("Switch theme")) {
+                        self.cfg.theme = if dark { Theme::Light } else { Theme::Dark };
+                    }
+                });
             });
+            let y = ui.min_rect().bottom() + 5.0;
+            gradient(ui.painter(), Rect::from_min_max(egui::pos2(top.x - 10.0, y - 2.0), egui::pos2(top.x + w + 10.0, y)), [PINK, TEAL, TEAL, PINK]);
         });
     }
 
@@ -1127,8 +1152,18 @@ impl Viewer {
                 _ => pal(ctx).0,
             }
         };
-        egui::CentralPanel::default().frame(egui::Frame::default().fill(bg)).show(ctx, |ui| {
+        let grad = !self.fullscreen && self.cfg.bg == 0;
+        let frame_fill = if grad { Color32::TRANSPARENT } else { bg };
+        egui::CentralPanel::default().frame(egui::Frame::default().fill(frame_fill)).show(ctx, |ui| {
             let rect = ui.max_rect();
+            if grad {
+                let (a, b, c) = if ctx.style().visuals.dark_mode {
+                    (Color32::from_rgb(42, 18, 72), Color32::from_rgb(15, 42, 68), Color32::from_rgb(12, 59, 58))
+                } else {
+                    (Color32::from_rgb(255, 227, 245), Color32::from_rgb(230, 226, 255), Color32::from_rgb(216, 251, 245))
+                };
+                gradient(ui.painter(), rect, [a, b, c, b]);
+            }
             // interact() does not move the layout cursor, so the welcome text below stays visible.
             let resp = ui.interact(rect, ui.id().with("canvas"), Sense::click_and_drag());
             let (Some(tex), Some(sz)) = (self.frame_texture(ui.ctx()), self.image_size()) else {
@@ -1265,8 +1300,23 @@ fn style(ctx: &egui::Context) {
     for (theme, mut v) in [(egui::Theme::Dark, egui::Visuals::dark()), (egui::Theme::Light, egui::Visuals::light())] {
         v.selection.bg_fill = ACCENT;
         v.hyperlink_color = ACCENT;
-        if theme == egui::Theme::Dark {
-            v.panel_fill = Color32::from_rgb(31, 34, 42);
+        let dark = theme == egui::Theme::Dark;
+        v.panel_fill = if dark { Color32::from_rgb(28, 19, 52) } else { Color32::WHITE };
+        v.window_fill = v.panel_fill;
+        v.window_corner_radius = egui::CornerRadius::same(16);
+        v.menu_corner_radius = egui::CornerRadius::same(12);
+        v.window_stroke = egui::Stroke::new(1.0_f32, ACCENT.gamma_multiply(0.5));
+        for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
+            w.corner_radius = egui::CornerRadius::same(8);
+        }
+        v.widgets.hovered.bg_fill = ACCENT.gamma_multiply(if dark { 0.35 } else { 0.22 });
+        v.widgets.hovered.weak_bg_fill = v.widgets.hovered.bg_fill;
+        v.widgets.active.bg_fill = ACCENT.gamma_multiply(0.6);
+        v.widgets.active.weak_bg_fill = v.widgets.active.bg_fill;
+        if dark {
+            v.override_text_color = Some(Color32::from_rgb(246, 237, 255));
+        } else {
+            v.override_text_color = Some(Color32::from_rgb(43, 29, 77));
         }
         ctx.set_visuals_of(theme, v);
     }

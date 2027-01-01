@@ -51,6 +51,7 @@ pub fn tr(s: &str) -> &str {
         "Info panel" => "信息面板",
         "Background" => "背景",
         "Theme" => "主题",
+        "Switch theme" => "切换主题",
         "Language" => "语言",
         "Auto" => "自动",
         "Black" => "黑色",
